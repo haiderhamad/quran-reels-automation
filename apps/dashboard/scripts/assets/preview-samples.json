@@ -1,0 +1,66 @@
+[
+  {
+    "id": "1-line",
+    "verse": "2:52",
+    "arabic": "ثُمَّ عَفَوْنَا عَنكُم مِّنۢ بَعْدِ ذَٰلِكَ لَعَلَّكُمْ تَشْكُرُونَ",
+    "en": "Yet We pardoned you after that, so that you may be grateful.",
+    "de": "Hierauf verziehen Wir euch nach alledem, auf dass ihr dankbar wäret.",
+    "footnotes": {
+      "en": "",
+      "de": ""
+    },
+    "source": {
+      "arabic": "Tanzil Uthmani 1.1",
+      "en": "QuranEnc / Rowwad Translation Center 1.0.21",
+      "de": "QuranEnc / Rowwad Translation Center 1.0.16"
+    }
+  },
+  {
+    "id": "2-line",
+    "verse": "2:43",
+    "arabic": "وَأَقِيمُوا۟ ٱلصَّلَوٰةَ وَءَاتُوا۟ ٱلزَّكَوٰةَ وَٱرْكَعُوا۟ مَعَ ٱلرَّٰكِعِينَ",
+    "en": "And establish prayer, give zakah, and bow [to Allah] with those who bow[27].",
+    "de": "Und verrichtet das Gebet, entrichtet die Pflichtabgabe und verbeugt euch (im Gebet) mit den sich Verbeugenden!",
+    "footnotes": {
+      "en": "[27] This command is to the Children of Israel to bow down in obedience to Allah with Muhammad, as the Muslims do, i.e., embrace Islam.",
+      "de": ""
+    },
+    "source": {
+      "arabic": "Tanzil Uthmani 1.1",
+      "en": "QuranEnc / Rowwad Translation Center 1.0.21",
+      "de": "QuranEnc / Rowwad Translation Center 1.0.16"
+    }
+  },
+  {
+    "id": "3-line",
+    "verse": "2:112",
+    "arabic": "بَلَىٰ مَنْ أَسْلَمَ وَجْهَهُۥ لِلَّهِ وَهُوَ مُحْسِنٌ فَلَهُۥٓ أَجْرُهُۥ عِندَ رَبِّهِۦ وَلَا خَوْفٌ عَلَيْهِمْ وَلَا هُمْ يَحْزَنُونَ",
+    "en": "On the contrary, whoever submits himself to Allah and is a doer of good will have his reward with his Lord. They will have no fear, nor will they grieve.",
+    "de": "Aber nein! Wer sich Allah völlig hingibt und dabei ein Gutes Tuender ist, der hat seinen Lohn bei seinem Herrn. Und sie soll keine Furcht überkommen, noch sollen sie traurig sein.",
+    "footnotes": {
+      "en": "",
+      "de": ""
+    },
+    "source": {
+      "arabic": "Tanzil Uthmani 1.1",
+      "en": "QuranEnc / Rowwad Translation Center 1.0.21",
+      "de": "QuranEnc / Rowwad Translation Center 1.0.16"
+    }
+  },
+  {
+    "id": "2-line-comparison",
+    "verse": "2:169",
+    "arabic": "إِنَّمَا يَأْمُرُكُم بِٱلسُّوٓءِ وَٱلْفَحْشَآءِ وَأَن تَقُولُوا۟ عَلَى ٱللَّهِ مَا لَا تَعْلَمُونَ",
+    "en": "He only orders you to commit evil and immoral deeds, and to say concerning Allah what you do not know[74].",
+    "de": "Er befiehlt euch ja nur Böses und Schändliches, und dass ihr gegen Allah aussagen sollt, was ihr nicht wisst.",
+    "footnotes": {
+      "en": "[74] Falsely claiming that Allah made one thing lawful and another unlawful.",
+      "de": ""
+    },
+    "source": {
+      "arabic": "Tanzil Uthmani 1.1",
+      "en": "QuranEnc / Rowwad Translation Center 1.0.21",
+      "de": "QuranEnc / Rowwad Translation Center 1.0.16"
+    }
+  }
+]
