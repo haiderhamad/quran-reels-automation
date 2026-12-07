@@ -575,9 +575,9 @@ export function SettingsForm({
                 >
                   <option value={1}>1</option>
                   <option value={2}>2</option>
-                  <option value={reelLayout.translationMaxLines.en}>Automatic (up to {reelLayout.translationOverflowMaxLines})</option>
+                  <option value={reelLayout.translationMaxLines.en}>Automatic</option>
                 </select>
-                <p className="form-hint">In automatic mode, English and German can wrap to a fifth line within the Safe Zone. German always uses automatic fitting.</p>
+                <p className="form-hint">Automatic fitting can use extra lines when the subtitle panel has room at the selected translation size. German always uses automatic fitting.</p>
               </div>
             </div>
 

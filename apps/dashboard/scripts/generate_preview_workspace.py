@@ -49,6 +49,18 @@ GAPS = (80, 100, 120)
 LANGUAGES = (("en",), ("de",), ("en", "de"))
 
 
+def measure_header_bottoms(output, header_urls):
+    """Read the exclusive bottom of each painted header directly from its WebP alpha."""
+    from PIL import Image
+
+    bottoms = {}
+    for url in sorted(set(header_urls)):
+        with Image.open(output / Path(url).name) as header:
+            bounds = header.convert("RGBA").getchannel("A").getbbox()
+        bottoms[url] = bounds[3] if bounds else 0
+    return bottoms
+
+
 def render_png(ffmpeg, ass, destination, temp, transparent=False):
     path = temp / "probe.ass"
     path.write_text(ass)
@@ -156,6 +168,7 @@ def generate():
                     Image.open(temp / 'header.png').crop((0, 0, 1080, 300)).save(OUTPUT / filename, lossless=True)
                 manifest['headers'][key] = f'/previews/v3/{filename}'
             print(f'Layouts and headers: {sample["id"]}', flush=True)
+    manifest['header_bottoms'] = measure_header_bottoms(OUTPUT, manifest['headers'].values())
     # These deterministic neutral gradients are generated from pixel values.
     gradient = Image.linear_gradient("L").resize((1080, 1920))
     for name, top, bottom in (("slate", "#65717d", "#33404b"), ("charcoal", "#42474b", "#1e2327")):
@@ -184,6 +197,7 @@ def verify():
     assert set(manifest['files']) == {p.name for p in OUTPUT.glob('*.webp')}, 'Unexpected or missing preview assets'
     for name, digest in manifest['files'].items():
         assert hashlib.sha256((OUTPUT / name).read_bytes()).hexdigest() == digest, name
+    assert manifest['header_bottoms'] == measure_header_bottoms(OUTPUT, manifest['headers'].values())
     for name, digest in manifest['source_hashes'].items():
         assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest, f'Regenerate preview after changing {name}'
     for sample, lines in zip(SAMPLES, (1, 2, 3, 2)):

@@ -75,14 +75,9 @@ def _library():
 
 
 @lru_cache(maxsize=2048)
-def measure_arabic_geometry(probe: str, font_size: int, width: int, height: int,
-                            fonts_dir: str) -> ArabicGeometry:
-    """Return exact natural line bounds and offsets in probe coordinates.
-
-    Native extra leading is used only to identify lines, never in final output.
-    We verify identical pixels and horizontal positions between probes. Ambiguous
-    segmentation or overlapping original ink fails closed instead of clipping.
-    """
+def measure_native_ass_lines(probe: str, width: int, height: int,
+                             fonts_dir: str) -> tuple[tuple[int, ...], ...]:
+    """Identify wrapped lines by native displacement under additional leading."""
     from PIL import Image
     lib = _library()
     library = lib.ass_library_init()
@@ -112,7 +107,7 @@ def measure_arabic_geometry(probe: str, font_size: int, width: int, height: int,
                 item = pointer.contents
                 if item.w and item.h:
                     if item.type != 0:
-                        raise ArabicLayoutError('Arabic measurement must have no effects.')
+                        raise ArabicLayoutError('Native text measurement must have no effects.')
                     raw = b''.join(C.string_at(C.addressof(item.bitmap.contents) + y * item.stride,
                                               item.w) for y in range(item.h))
                     mask = Image.frombytes('L', (item.w, item.h), raw)
@@ -143,21 +138,29 @@ def measure_arabic_geometry(probe: str, font_size: int, width: int, height: int,
             bands.append((min(p[3][0] for p in parts), min(p[3][1] for p in parts),
                           max(p[3][2] for p in parts), max(p[3][3] for p in parts),
                           min(p[4][0] for p in parts), max(p[4][1] for p in parts)))
-        if any(a[5] > b[4] for a, b in zip(bands, bands[1:])):
-            raise ArabicLayoutError('Natural Arabic ink overlaps; refusing to clip diacritics.')
-        boundaries = [0] + [(a[5] + b[4]) // 2 for a, b in zip(bands, bands[1:])] + [measure_height]
-        gap = max(1, round(font_size * .15))
-        lines = []
-        next_top = bands[0][1]
-        for index, (left, top, right, bottom, _, _) in enumerate(bands):
-            shift = next_top - top
-            lines.append(ArabicLine(left, top, right, bottom, shift,
-                                    boundaries[index], boundaries[index + 1]))
-            next_top += bottom - top + gap
-        return ArabicGeometry(tuple(lines), gap)
+        return tuple(bands)
     finally:
         if track:
             lib.ass_free_track(track)
         if renderer:
             lib.ass_renderer_done(renderer)
         lib.ass_library_done(library)
+
+
+@lru_cache(maxsize=2048)
+def measure_arabic_geometry(probe: str, font_size: int, width: int, height: int,
+                            fonts_dir: str) -> ArabicGeometry:
+    """Return exact natural Arabic line bounds and optical placement offsets."""
+    bands = measure_native_ass_lines(probe, width, height, fonts_dir)
+    if any(a[5] > b[4] for a, b in zip(bands, bands[1:])):
+        raise ArabicLayoutError('Natural Arabic ink overlaps; refusing to clip diacritics.')
+    boundaries = [0] + [(a[5] + b[4]) // 2 for a, b in zip(bands, bands[1:])] + [max(height, 16384)]
+    gap = max(1, round(font_size * .15))
+    lines = []
+    next_top = bands[0][1]
+    for index, (left, top, right, bottom, _, _) in enumerate(bands):
+        shift = next_top - top
+        lines.append(ArabicLine(left, top, right, bottom, shift,
+                                boundaries[index], boundaries[index + 1]))
+        next_top += bottom - top + gap
+    return ArabicGeometry(tuple(lines), gap)

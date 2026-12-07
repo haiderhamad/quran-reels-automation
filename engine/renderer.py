@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from engine.layout_config import REEL_WIDTH, REEL_HEIGHT, safe_rectangle, sura_header_top
-from engine.arabic_layout import ArabicLayoutError, measure_arabic_geometry
+from engine.arabic_layout import ArabicLayoutError, measure_arabic_geometry, measure_native_ass_lines
 
 from engine.alignments import (
     AlignmentValidationError,
@@ -99,6 +99,9 @@ DEFAULT_TRANSLATION_LINE_SPACING = 1.25
 DEFAULT_ARABIC_TRANSLATION_GAP_PX = 20
 DEFAULT_TRANSLATION_STACK_GAP_PX = 10
 DEFAULT_HEADER_GAP_PX = 4
+FOOTNOTE_MARGIN_SIDES = 120
+FOOTNOTE_MARGIN_BOTTOM = 240
+SUBTITLE_TEXT_CLEARANCE_PX = 8
 
 REQUIRED_FONTS = (
     "AmiriQuran.ttf",
@@ -124,6 +127,10 @@ SUBTITLE_MODE_UNVERIFIED_ALIGNMENT_PREVIEW = "UNVERIFIED_ALIGNMENT_PREVIEW"
 
 class RenderError(Exception):
     """Raised when Reel rendering, validation, or asset verification fails."""
+
+
+class _TextDoesNotFitProbeError(RenderError):
+    """A text block cannot fit even inside the padded measurement frame."""
 
 
 class SubtitlePreflightError(RenderError):
@@ -334,6 +341,8 @@ class SubtitlePanelPreflight:
     arabic_font_size: int
     translation_lines: tuple[tuple[str, int], ...]
     visible_translation_stack_gaps: tuple[int, ...]
+    translation_font_size: int
+    group_visible_range: tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -491,29 +500,42 @@ def build_ass_text_probe(
     text: str, *, font_name: str, font_size: int, video_width: int,
     video_height: int, margin_sides: int, bold: bool = False,
     fonts_dir: str = str(DEFAULT_FONTS_CACHE_DIR), normalize_arabic: bool = True,
+    bottom_margin: int | None = None,
+    check_complete: bool = False,
+    probe_height: int | None = None,
 ) -> str:
     """Shared native libass probe for production measurements and static preview glyphs."""
     anchor_x = video_width // 2
     anchor_y = max(180, min(320, video_height // 6))
     bold_value = -1 if bold else 0
     escaped_text = escape_ass_text(text)
+    alignment = 8 if bottom_margin is None else 2
+    position = f"{{\\pos({anchor_x},{anchor_y})}}" if bottom_margin is None else ""
     probe = "\n".join([
         "[Script Info]",
         "ScriptType: v4.00+",
         "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",
         f"PlayResX: {video_width}",
-        f"PlayResY: {video_height}",
+        f"PlayResY: {probe_height or video_height}",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Measure,{font_name},{font_size},&H00FFFFFF,&H000000FF,&HFF000000,&HFF000000,{bold_value},0,0,0,100,100,0,0,1,0,0,8,{margin_sides},{margin_sides},0,1",
+        f"Style: Measure,{font_name},{font_size},&H00FFFFFF,&H000000FF,&HFF000000,&HFF000000,{bold_value},0,0,0,100,100,0,0,1,0,0,{alignment},{margin_sides},{margin_sides},{bottom_margin or 0},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-        f"Dialogue: 0,0:00:00.00,0:00:01.00,Measure,,0,0,0,,{{\\pos({anchor_x},{anchor_y})}}{escaped_text}",
+        f"Dialogue: 0,0:00:00.00,0:00:01.00,Measure,,0,0,0,,{position}{escaped_text}",
         "",
     ])
+
+    if check_complete:
+        # Inspect the endpoint in a second frame. Adding even a forced line
+        # break to the measured event can change libass's balanced wrapping.
+        marker = r"{\1c&H0000FF&}M"
+        marked_text = (rf"{escaped_text}\N{marker}" if bottom_margin is None
+                       else rf"{marker}\N{{\1c&HFFFFFF&}}{escaped_text}")
+        probe += f"Dialogue: 0,0:00:01.00,0:00:02.00,Measure,,0,0,0,,{position}{marked_text}\n"
 
     if normalize_arabic and font_name == DEFAULT_ARABIC_FONT_NAME and not bold:
         geometry = measure_arabic_geometry(probe, font_size, video_width, video_height, fonts_dir)
@@ -556,6 +578,7 @@ def measure_ass_text_block(
     fonts_dir: str,
     ffmpeg_bin: str,
     bold: bool = False,
+    bottom_margin: int | None = None,
 ) -> TextBlockBounds:
     """Measure the exact pixels painted by the final libass/font stack.
 
@@ -576,21 +599,30 @@ def measure_ass_text_block(
         os.path.abspath(fonts_dir),
         os.path.abspath(ffmpeg_bin),
         bold,
+        bottom_margin,
     )
     cached = _ASS_TEXT_BOUNDS_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
     anchor_x = video_width // 2
-    anchor_y = max(180, min(320, video_height // 6))
+    check_complete = font_name != DEFAULT_ARABIC_FONT_NAME or bold
+    probe_height = video_height + 512 if check_complete else video_height
+    anchor_y = (max(180, min(320, video_height // 6)) if bottom_margin is None
+                else probe_height - bottom_margin)
     ass_content = build_ass_text_probe(
         text, font_name=font_name, font_size=font_size, video_width=video_width,
         video_height=video_height, margin_sides=margin_sides, bold=bold, fonts_dir=fonts_dir,
+        bottom_margin=bottom_margin,
+        check_complete=check_complete,
+        probe_height=probe_height,
     )
 
     with tempfile.TemporaryDirectory(prefix="quran_ass_measure_") as measure_dir:
         ass_path = os.path.join(measure_dir, "measure.ass")
-        image_path = os.path.join(measure_dir, "measure.png")
+        image_path = os.path.join(measure_dir, "measure-1.png")
+        output_pattern = os.path.join(measure_dir, "measure-%d.png")
+        frame_count = 2 if check_complete else 1
         with open(ass_path, "w", encoding="utf-8") as ass_file:
             ass_file.write(ass_content)
 
@@ -601,10 +633,11 @@ def measure_ass_text_block(
             "-hide_banner",
             "-loglevel", "error",
             "-f", "lavfi",
-            "-i", f"color=c=black:s={video_width}x{video_height}:r=1:d=1",
+            "-i", f"color=c=black:s={video_width}x{probe_height}:r=1:d={frame_count}"
+            + (",format=rgb24" if check_complete else ""),
             "-vf", f"ass=filename={escaped_ass}:fontsdir={escaped_fonts}",
-            "-frames:v", "1",
-            "-y", image_path,
+            "-frames:v", str(frame_count),
+            "-y", output_pattern,
         ]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0 or not os.path.isfile(image_path):
@@ -613,8 +646,14 @@ def measure_ass_text_block(
             )
 
         try:
-            from PIL import Image
+            from PIL import Image, ImageChops
 
+            if check_complete:
+                with Image.open(os.path.join(measure_dir, "measure-2.png")) as verification_frame:
+                    red, green, _ = verification_frame.convert("RGB").split()
+                    marker = ImageChops.subtract(red, green).point(lambda value: 255 if value > 64 else 0)
+                    if marker.getbbox() is None:
+                        raise _TextDoesNotFitProbeError("libass text does not fit inside the measurement frame.")
             with Image.open(image_path) as image:
                 gray = image.convert("L")
                 mask = gray.point(lambda value: 255 if value > 16 else 0)
@@ -623,37 +662,21 @@ def measure_ass_text_block(
                     raise RenderError("libass measurement produced no painted text pixels.")
 
                 left, top, right, bottom = bbox
-                occupied_rows = []
-                for y in range(top, bottom):
-                    if mask.crop((left, y, right, y + 1)).getbbox() is not None:
-                        occupied_rows.append(y)
+                if left == 0 or top == 0 or right == video_width or bottom == probe_height:
+                    raise _TextDoesNotFitProbeError("libass text does not fit inside the measurement frame.")
+                if check_complete and bottom - top > safe_rectangle(video_width, video_height)["height"]:
+                    raise _TextDoesNotFitProbeError("Measured text exceeds the fixed text Safe Zone.")
         except RenderError:
             raise
         except Exception as err:
             raise RenderError(f"Failed to inspect libass measurement frame: {err}") from err
 
-    row_runs: list[list[int]] = []
-    for y in occupied_rows:
-        if not row_runs or y > row_runs[-1][1] + 1:
-            row_runs.append([y, y])
-        else:
-            row_runs[-1][1] = y
-
-    merge_gap = max(4, int(round(font_size * 0.15)))
-    merged_runs: list[list[int]] = []
-    for run in row_runs:
-        if not merged_runs or run[0] - merged_runs[-1][1] - 1 > merge_gap:
-            merged_runs.append(run)
-        else:
-            merged_runs[-1][1] = run[1]
-
-    natural_line_count = len(merged_runs)
-    if font_name == DEFAULT_ARABIC_FONT_NAME and not bold:
-        raw_probe = build_ass_text_probe(text, font_name=font_name, font_size=font_size,
-            video_width=video_width, video_height=video_height, margin_sides=margin_sides,
-            fonts_dir=fonts_dir, normalize_arabic=False)
-        natural_line_count = len(measure_arabic_geometry(raw_probe, font_size, video_width,
-            video_height, fonts_dir).lines)
+    # Position and optical effects do not change native wrapping. Count the
+    # position-independent lines, including adjacent rows with tall accents.
+    raw_probe = build_ass_text_probe(text, font_name=font_name, font_size=font_size,
+        video_width=video_width, video_height=video_height, margin_sides=margin_sides,
+        bold=bold, fonts_dir=fonts_dir, normalize_arabic=False)
+    natural_line_count = len(measure_native_ass_lines(raw_probe, video_width, video_height, fonts_dir))
     bounds = TextBlockBounds(
         left_offset=left - anchor_x,
         top_offset=top - anchor_y,
@@ -844,12 +867,27 @@ def _build_resolved_phrase_panels(
     )
 
 
+def _format_footnote_pages(ayah: RenderAyah, config: RenderConfig) -> list[str]:
+    if not config.render_footnotes:
+        return []
+    items = [item for item in ayah.ordered_translations if item.footnotes and item.footnotes.strip()]
+    pages = []
+    for item in items:
+        notes = paginate_footnote_text(item.footnotes, config.max_footnote_panel_chars)
+        language = "" if len(items) == 1 and not ayah.translations else f"{item.language.upper()} "
+        for index, note in enumerate(notes, start=1):
+            page_number = f" ({index}/{len(notes)})" if len(notes) > 1 else ""
+            pages.append(f"[{language}Note{page_number}: {note}]")
+    return pages
+
+
 def _select_measured_phrase_plan(
     ayah: RenderAyah,
     config: RenderConfig,
     *,
     fonts_dir: str,
     ffmpeg_bin: str,
+    vertical_limits: tuple[int, int] | None = None,
 ) -> tuple[RenderAyah, list[_MeasuredPhrasePanel]]:
     """Measure one authorized plan, preserving its text and timing."""
     sub_cfg = config.subtitle_config
@@ -870,7 +908,7 @@ def _select_measured_phrase_plan(
             None,
         ),)
     else:
-        # Existing German development path. English production never reaches it.
+        # Preserve the existing order for inferred German and bilingual plans.
         boundaries = ((4, 7), (4, 6), (4, 5), (3, 4), (2, 3), (2, 2))
         attempts = tuple(
             (
@@ -880,7 +918,8 @@ def _select_measured_phrase_plan(
                 maximum_words,
             )
             for target_words, maximum_words in boundaries
-        )
+            if sub_cfg.subtitle_mode != MODE_STATIC_FULL_AYAH
+        ) + (("full_ayah_fit", None, None, None),)
     last_fit_error = "does not fit the mobile-safe subtitle area"
     attempted_boundaries: list[str] = []
     last_language: Optional[str] = None
@@ -890,7 +929,8 @@ def _select_measured_phrase_plan(
     last_panel_index: Optional[int] = None
 
     for attempt_label, phrase_panels, target_words, maximum_words in attempts:
-        if phrase_panels is None:
+        inferred_plan = target_words is not None
+        if phrase_panels is None and inferred_plan:
             phrase_panels = build_multilingual_phrase_panels(
                 surah_number=ayah.surah_number,
                 ayah_number=ayah.ayah_number,
@@ -901,6 +941,17 @@ def _select_measured_phrase_plan(
                 config=sub_cfg,
                 target_arabic_words=target_words,
                 maximum_arabic_words=maximum_words,
+            )
+        elif phrase_panels is None:
+            phrase_panels = build_multilingual_panels_from_segments(
+                surah_number=ayah.surah_number,
+                ayah_number=ayah.ayah_number,
+                segments=((ayah.arabic_text, tuple(
+                    TranslationPhrase(language, text) for language, text in translation_texts.items()
+                )),),
+                start_ms=ayah.start_ms,
+                end_ms=ayah.end_ms,
+                config=sub_cfg,
             )
         reconstructed_arabic = [
             word for panel in phrase_panels for word in panel.arabic_text.split()
@@ -932,19 +983,29 @@ def _select_measured_phrase_plan(
             preferred_size = sub_cfg.arabic_font_size
             arabic_bounds = measure_arabic(font_size=preferred_size)
             needs_arabic_fallback = sub_cfg.arabic_max_lines == 2 and arabic_bounds.line_count > 2
-            translation_bounds = tuple(
-                measure_ass_text_block(
-                    segment.text,
-                    font_name=config.english_font_name,
-                    font_size=sub_cfg.translation_font_size,
-                    video_width=config.width,
-                    video_height=config.height,
-                    margin_sides=SAFE_MARGIN_SIDES,
-                    fonts_dir=fonts_dir,
-                    ffmpeg_bin=ffmpeg_bin,
+            try:
+                translation_bounds = tuple(
+                    measure_ass_text_block(
+                        segment.text,
+                        font_name=config.english_font_name,
+                        font_size=sub_cfg.translation_font_size,
+                        video_width=config.width,
+                        video_height=config.height,
+                        margin_sides=SAFE_MARGIN_SIDES,
+                        fonts_dir=fonts_dir,
+                        ffmpeg_bin=ffmpeg_bin,
+                    )
+                    for segment in panel.translations
                 )
-                for segment in panel.translations
-            )
+            except _TextDoesNotFitProbeError as error:
+                last_fit_error = str(error)
+                last_language = None
+                last_font_size = sub_cfg.translation_font_size
+                last_allowed_lines = None
+                last_required_lines = None
+                last_panel_index = panel.panel_index
+                plan_fits = False
+                break
             if arabic_bounds.line_count > sub_cfg.arabic_max_lines and not needs_arabic_fallback:
                 last_fit_error = f"Arabic renders as {arabic_bounds.line_count} lines"
                 last_language = "ar"
@@ -956,18 +1017,20 @@ def _select_measured_phrase_plan(
                 break
             overflowing_translation = next(
                 (
-                    (segment.language, bounds.line_count)
+                    (segment.language, bounds.line_count, limit)
                     for segment, bounds in zip(panel.translations, translation_bounds)
-                    if bounds.line_count > sub_cfg.line_limit_for_translation(segment.language)
+                    if (limit := sub_cfg.line_limit_for_translation(
+                        segment.language, inferred_panel=inferred_plan
+                    )) is not None and bounds.line_count > limit
                 ),
                 None,
             )
             if overflowing_translation is not None:
-                language, line_count = overflowing_translation
+                language, line_count, limit = overflowing_translation
                 last_fit_error = f"{language} translation renders as {line_count} lines"
                 last_language = language
                 last_font_size = sub_cfg.translation_font_size
-                last_allowed_lines = sub_cfg.line_limit_for_translation(language)
+                last_allowed_lines = limit
                 last_required_lines = line_count
                 last_panel_index = panel.panel_index
                 plan_fits = False
@@ -1006,6 +1069,7 @@ def _select_measured_phrase_plan(
                         center_y=SUBTITLE_CENTER_Y,
                         video_width=config.width,
                         video_height=config.height,
+                        vertical_limits=vertical_limits,
                     )
                 except SubtitleError as error:
                     last_fit_error = str(error)
@@ -1075,55 +1139,8 @@ def preflight_subtitle_layout(
             attempted_boundaries=(),
         )
 
-    fonts_dir = config.fonts_dir or DEFAULT_FONTS_CACHE_DIR
-    resolved_ffmpeg = resolve_ffmpeg_binary(ffmpeg_bin)
-    verify_fonts_available(fonts_dir)
-    results: list[SubtitlePanelPreflight] = []
-    ayah_results: list[Mapping[str, Any]] = []
-    resolved_ayahs: list[RenderAyah] = []
-    for ayah in request.ayahs:
-        resolved_ayah, measured_panels = _select_measured_phrase_plan(
-            ayah,
-            config,
-            fonts_dir=fonts_dir,
-            ffmpeg_bin=resolved_ffmpeg,
-        )
-        resolved_ayahs.append(resolved_ayah)
-        ayah_results.append(dict(resolved_ayah.subtitle_provenance))
-        for measured in measured_panels:
-            visible_ranges = measured.layout.translation_visible_ranges
-            visible_gaps = tuple(
-                visible_ranges[index + 1][0] - visible_ranges[index][1]
-                for index in range(len(visible_ranges) - 1)
-            )
-            results.append(SubtitlePanelPreflight(
-                verse_key=measured.panel.verse_key,
-                panel_index=measured.panel.panel_index,
-                arabic_lines=measured.arabic_bounds.line_count,
-                arabic_font_size=measured.arabic_font_size,
-                translation_lines=tuple(
-                    (segment.language, bounds.line_count)
-                    for segment, bounds in zip(
-                        measured.panel.translations,
-                        measured.translation_bounds,
-                    )
-                ),
-                visible_translation_stack_gaps=visible_gaps,
-            ))
-
-    # Exercise the complete final ASS path now as well, including header and
-    # footnote construction. The same cached libass block measurements are
-    # reused later by the final renderer, so no new layout failure is deferred
-    # until after media acquisition.
-    generate_ass_subtitles(
-        replace(request, ayahs=tuple(resolved_ayahs)),
-        config,
-        ffmpeg_bin=resolved_ffmpeg,
-    )
-    return SubtitlePreflightResult(
-        panels=tuple(results),
-        ayahs=tuple(ayah_results),
-    )
+    _, preflight = _build_ass_subtitles(request, config, ffmpeg_bin=ffmpeg_bin)
+    return preflight
 
 
 def generate_ass_subtitles(
@@ -1132,12 +1149,17 @@ def generate_ass_subtitles(
     *,
     ffmpeg_bin: Optional[str] = None,
 ) -> str:
-    """Generate complete ASS subtitle content for the requested Reel.
+    """Generate complete ASS using the same measurements as preflight."""
+    ass, _ = _build_ass_subtitles(request, config, ffmpeg_bin=ffmpeg_bin)
+    return ass
 
-    Supports two modes via config.subtitle_config.subtitle_mode:
-    - progressive_phrase_sync: Short phrase panels with fade transitions
-    - static_full_ayah: Legacy full-ayah blocks
-    """
+
+def _build_ass_subtitles(
+    request: RenderRequest,
+    config: RenderConfig,
+    *,
+    ffmpeg_bin: str | None,
+) -> tuple[str, SubtitlePreflightResult]:
     if not request.ayahs:
         raise RenderError("Cannot generate ASS subtitles with empty ayahs.")
 
@@ -1301,8 +1323,13 @@ def generate_ass_subtitles(
     for bound in (header_ar_bounds, header_en_bounds):
         if bound and (center_x + bound.left_offset < safe['x'] or center_x + bound.right_offset > safe['right']):
             raise RenderError("Sura header exceeds the fixed horizontal text Safe Zone.")
-    if max(header_ar_visible_bottom, header_en_visible_bottom) > safe['bottom']:
+    header_bottom = max(header_ar_visible_bottom, header_en_visible_bottom)
+    if header_bottom > safe['bottom']:
         raise RenderError("Sura header exceeds the fixed vertical text Safe Zone.")
+    subtitle_clearance = SUBTITLE_TEXT_CLEARANCE_PX
+    if sub_cfg.subtitle_backing in (BACKING_LOCALIZED, BACKING_TRANSLUCENT):
+        subtitle_clearance += 28  # 22 px backing padding and 6 px blur
+    subtitle_top = header_bottom + subtitle_clearance if header_ar or header_en else safe["y"]
 
     lines = [
         "[Script Info]",
@@ -1327,7 +1354,7 @@ def generate_ass_subtitles(
         # Translation — top-center aligned with dynamic \\pos
         f"Style: QuranPhraseTr,{config.english_font_name},{sub_cfg.translation_font_size},{en_primary},&H000000FF,{english_outline_col},{back_col},0,0,0,0,100,100,0,0,{border_style},{en_border},{en_shadow},8,{SAFE_MARGIN_SIDES},{SAFE_MARGIN_SIDES},0,1",
         # Footnote — below translation
-        f"Style: FootnoteEnglish,{config.english_font_name},{config.footnote_font_size},&H00D0D0D0,&H000000FF,{english_outline_col},{back_col},0,0,0,0,100,100,0,0,{border_style},{en_border},{en_shadow},2,120,120,240,1",
+        f"Style: FootnoteEnglish,{config.english_font_name},{config.footnote_font_size},&H00D0D0D0,&H000000FF,{english_outline_col},{back_col},0,0,0,0,100,100,0,0,{border_style},{en_border},{en_shadow},2,{FOOTNOTE_MARGIN_SIDES},{FOOTNOTE_MARGIN_SIDES},{FOOTNOTE_MARGIN_BOTTOM},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -1348,6 +1375,7 @@ def generate_ass_subtitles(
         capsule_y = max(0, header_visible_top - 14)
         capsule_right = min(config.width - SAFE_MARGIN_SIDES, header_content_right + 24)
         capsule_bottom = header_content_bottom + 14
+        subtitle_top = capsule_bottom + subtitle_clearance + 4
         capsule_w = capsule_right - capsule_x
         capsule_h = capsule_bottom - capsule_y
         lines.append(
@@ -1361,26 +1389,74 @@ def generate_ass_subtitles(
         escaped_header_en = escape_ass_text(header_en)
         lines.append(f"Dialogue: 10,0:00:00.00,{end_ts_str},SurahHeaderEn,,0,0,0,,{{\\pos({center_x},{header_en_anchor_y})}}{escaped_header_en}")
 
-    max_panel_chars = config.max_footnote_panel_chars
+    preflight_panels: list[SubtitlePanelPreflight] = []
+    ayah_results: list[Mapping[str, Any]] = []
+    recent_note_limits: list[tuple[int, int]] = []
 
     for ayah in request.ayahs:
         rel_start_s = (ayah.start_ms - request.clip_start_ms) / 1000.0
         rel_end_s = (ayah.end_ms - request.clip_start_ms) / 1000.0
         ayah_duration_s = max(0.01, rel_end_s - rel_start_s)
 
-        ordered_translations = ayah.ordered_translations
-        _, measured_panels = _select_measured_phrase_plan(
+        footnote_pages = _format_footnote_pages(ayah, config)
+        subtitle_bottom = safe["bottom"]
+        note_anchor_y = config.height - FOOTNOTE_MARGIN_BOTTOM
+        for page in footnote_pages:
+            bounds = measure_ass_text_block(
+                page,
+                font_name=config.english_font_name,
+                font_size=config.footnote_font_size,
+                video_width=config.width,
+                video_height=config.height,
+                margin_sides=FOOTNOTE_MARGIN_SIDES,
+                fonts_dir=fonts_dir,
+                ffmpeg_bin=resolved_measure_ffmpeg,
+                bottom_margin=FOOTNOTE_MARGIN_BOTTOM,
+            )
+            note_top = note_anchor_y + bounds.top_offset
+            if (note_top < safe["y"] or note_anchor_y + bounds.bottom_offset > safe["bottom"]
+                    or center_x + bounds.left_offset < safe["x"]
+                    or center_x + bounds.right_offset > safe["right"]):
+                raise RenderError(f"Footnote for {ayah.surah_number}:{ayah.ayah_number} exceeds the fixed text Safe Zone.")
+            subtitle_bottom = min(subtitle_bottom, note_top - subtitle_clearance)
+
+        if footnote_pages:
+            recent_note_limits.append((ayah.end_ms, subtitle_bottom))
+        # A leading subtitle can appear while an earlier ayah's note is still visible.
+        first_visual_ms = max(request.clip_start_ms, ayah.start_ms - sub_cfg.subtitle_lead_ms)
+        recent_note_limits = [
+            (end_ms, limit) for end_ms, limit in recent_note_limits if end_ms > first_visual_ms
+        ]
+        subtitle_bottom = min((limit for _, limit in recent_note_limits), default=subtitle_bottom)
+
+        resolved_ayah, measured_panels = _select_measured_phrase_plan(
             ayah,
             config,
             fonts_dir=fonts_dir,
             ffmpeg_bin=resolved_measure_ffmpeg,
+            vertical_limits=(subtitle_top, subtitle_bottom),
         )
+        ayah_results.append(dict(resolved_ayah.subtitle_provenance))
 
         for measured_panel in measured_panels:
             panel = measured_panel.panel
-            arabic_bounds = measured_panel.arabic_bounds
-            translation_bounds = measured_panel.translation_bounds
             layout = measured_panel.layout
+            visible_ranges = layout.translation_visible_ranges
+            preflight_panels.append(SubtitlePanelPreflight(
+                verse_key=panel.verse_key,
+                panel_index=panel.panel_index,
+                arabic_lines=measured_panel.arabic_bounds.line_count,
+                arabic_font_size=measured_panel.arabic_font_size,
+                translation_lines=tuple(
+                    (segment.language, bounds.line_count)
+                    for segment, bounds in zip(panel.translations, measured_panel.translation_bounds)
+                ),
+                visible_translation_stack_gaps=tuple(
+                    later[0] - earlier[1] for earlier, later in zip(visible_ranges, visible_ranges[1:])
+                ),
+                translation_font_size=sub_cfg.translation_font_size,
+                group_visible_range=(layout.group_top_y, layout.group_bottom_y),
+            ))
             p_start_rel = max(0.0, (panel.visual_start_ms - request.clip_start_ms) / 1000.0)
             p_end_rel = max(p_start_rel + 0.1, (panel.visual_end_ms - request.clip_start_ms) / 1000.0)
             p_start_ts = format_ass_time(p_start_rel)
@@ -1422,49 +1498,23 @@ def generate_ass_subtitles(
                         f"{{{translation_pos}}}{escaped_translation}"
                     )
 
-        # Preserve each enabled Rowwad source's exact footnotes.
-        footnote_items = [
-            item for item in ordered_translations
-            if item.footnotes and item.footnotes.strip()
-        ]
-        footnote_pages: list[tuple[str, int, int, str]] = []
-        for footnote_item in footnote_items if config.render_footnotes else ():
-            fn_panels = paginate_footnote_text(
-                footnote_item.footnotes.strip(),
-                max_panel_chars=max_panel_chars,
-            )
-            language_label = (
-                ""
-                if len(footnote_items) == 1 and not ayah.translations
-                else f"{footnote_item.language.upper()} "
-            )
-            footnote_pages.extend(
-                (language_label, page_index, len(fn_panels), page)
-                for page_index, page in enumerate(fn_panels, start=1)
-            )
-
         # Multiple language notes are time-multiplexed instead of painted on
         # top of each other. Every exact source page remains visible once.
         if footnote_pages:
             page_duration_s = ayah_duration_s / float(len(footnote_pages))
-            for global_index, (language_label, page_index, language_total, page) in enumerate(footnote_pages):
+            for global_index, page in enumerate(footnote_pages):
                 page_start = rel_start_s + (global_index * page_duration_s)
                 page_end = (
                     rel_start_s + ((global_index + 1) * page_duration_s)
                     if global_index < len(footnote_pages) - 1
                     else rel_end_s
                 )
-                page_label = (
-                    f"{language_label}Note"
-                    if language_total == 1
-                    else f"{language_label}Note ({page_index}/{language_total})"
-                )
                 lines.append(
                     f"Dialogue: 0,{format_ass_time(page_start)},{format_ass_time(page_end)},"
-                    f"FootnoteEnglish,,0,0,0,,[{page_label}: {escape_ass_text(page)}]"
+                    f"FootnoteEnglish,,0,0,0,,{escape_ass_text(page)}"
                 )
 
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", SubtitlePreflightResult(tuple(preflight_panels), tuple(ayah_results))
 
 
 def calculate_background_segments(
