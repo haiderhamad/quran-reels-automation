@@ -66,7 +66,7 @@ After cloning, open `docs/diagrams/reel-workflow-animated.html` in a browser to 
 
 [![Background Pool showing 100 ready clips, their usage breakdown, and a separate safety queue with 30 clips waiting and one being checked.](docs/images/dashboard-background-pool.webp)](docs/images/dashboard-background-pool.webp)
 
-**Settings → Subtitle & Visual Style** controls languages, type size and spacing. English and German can automatically wrap to a fifth line when the subtitle stack fits within the safe area. You can also set a fixed English limit of one or two lines. If the subtitle stack needs more room, the Worker reduces the Arabic font size to fit the safe area. When Arabic exceeds its default two-line limit, the Worker may use up to three Arabic lines.
+**Settings → Subtitle & Visual Style** controls languages, type size and spacing. Automatic English and German wrap at the selected size. If the usual phrase plan cannot fit, the Worker measures a complete ayah against the space available below the surah header and above any footnotes. It can reduce Arabic font size within the supported range. The default Arabic setting can use up to three measured lines. Saved English limits of one or two lines remain strict. The Dashboard shows a fixed sample at the selected sizes.
 
 [![Subtitle settings and the Al-Baqarah 2:43 layout preview in Arabic, English and German.](docs/images/dashboard-subtitle-settings.webp)](docs/images/dashboard-subtitle-settings.webp)
 

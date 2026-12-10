@@ -8,6 +8,7 @@ export const DEFAULT_PREVIEW_CASE: PreviewCase = "2-line";
 export const PREVIEW_CATALOG_DIRECTORY = "v3";
 export const PREVIEW_CATALOG_MANIFEST_FILENAME = "workspace.json";
 export const PREVIEW_CATALOG_MANIFEST_URL = "/previews/v3/workspace.json";
+export const PREVIEW_HEADER_IMAGE_HEIGHT = 300;
 export const PREVIEW_ARABIC_GAPS = [80, 100, 120] as const;
 export const PREVIEW_LAYOUT_COUNT = 19620;
 
@@ -48,6 +49,7 @@ export interface PreviewCatalogManifest {
   glyphs: Record<string, PreviewGlyph>;
   layouts: Record<string, PreviewLayout>;
   headers: Record<string, string>;
+  header_bottoms: Record<string, number>;
   colors: Record<string, string>;
   files: Record<string, string>;
 }
@@ -71,13 +73,19 @@ export function selectPreview(manifest: PreviewCatalogManifest, config: StoredCo
   if (!layout || !header || !sample) throw new Error("This layout is missing from the static preview. Regenerate the catalog.");
   const glyphs = layout.glyphs.map(key => manifest.glyphs[key]);
   if (glyphs.some(glyph => !glyph)) throw new Error("Static preview text assets are incomplete.");
-  const lineLimits = [config.arabic_max_lines, ...config.translation_languages.map(language =>
-    language === "en" && config.translation_max_lines < 3
-      ? config.translation_max_lines
-      : reelLayout.translationOverflowMaxLines
-  )];
-  const exceedsLines = glyphs.some((glyph, index) => glyph.visual_line_ranges.length > lineLimits[index]);
-  return { key, layout, header, sample, glyphs, exceedsLines };
+  const exceedsLines = glyphs[0].line_count > config.arabic_max_lines
+    || config.translation_languages.some((language, index) =>
+      language === "en" && config.translation_max_lines < 3
+      && glyphs[index + 1].line_count > config.translation_max_lines
+    );
+  const safe = manifest.safe_zone;
+  const exceedsSafeZone = layout.tops[0] < safe.y || layout.bottom > safe.bottom
+    || glyphs.some(glyph => layout.anchor_x + glyph.left_offset < safe.x
+      || layout.anchor_x + glyph.right_offset > safe.right);
+  const headerShift = config.sura_header_top_offset - reelLayout.suraHeaderOffset.default;
+  const headerBottom = manifest.header_bottoms[header];
+  const entersHeaderArea = headerBottom > 0 && layout.tops[0] < headerBottom + headerShift;
+  return { key, layout, header, headerShift, sample, glyphs, exceedsLines, exceedsSafeZone, entersHeaderArea };
 }
 
 export function validatePreviewManifest(value: unknown): PreviewCatalogManifest {
@@ -92,7 +100,12 @@ export function validatePreviewManifest(value: unknown): PreviewCatalogManifest 
     || typeof m.overlay_darkness !== "number" || m.overlay_darkness < 0 || m.overlay_darkness > 1
     || !m.layouts || Object.keys(m.layouts).length !== PREVIEW_LAYOUT_COUNT
     || !m.glyphs || Object.values(m.glyphs).some(g => !Array.isArray(g.visual_line_ranges) || !g.visual_line_ranges.length)
-    || !m.headers || !m.files || !Array.isArray(m.samples)
+    || !m.headers || !m.header_bottoms
+    || Object.values(m.headers).some(header => {
+      const bottom = m.header_bottoms[header];
+      return !Number.isInteger(bottom) || bottom < 0 || bottom > PREVIEW_HEADER_IMAGE_HEIGHT;
+    })
+    || !m.files || !Array.isArray(m.samples)
     || m.samples.map(s => s?.id).join(",") !== [...PREVIEW_CASES, "2-line-comparison"].join(",")
     || m.samples.some(s => !/^2:[1-9]\d*$/.test(s.verse) || !s.source || !s.footnotes)) {
     throw new Error("Static preview catalog is incomplete or has the wrong version.");

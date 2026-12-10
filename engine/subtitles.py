@@ -188,12 +188,11 @@ class SubtitleConfig:
     ayah_reference_position: str = REF_TOP_HEADER
     subtitle_backing: str = BACKING_SHADOW
 
-    def line_limit_for_translation(self, language: str) -> int:
-        # The measured wrap uses the configured font. Allow a fifth line
-        # when needed, subject to the complete subtitle stack fitting the Safe Zone.
+    def line_limit_for_translation(self, language: str, *, inferred_panel: bool = False) -> int | None:
+        """Return the strict English limit or the existing limit for inferred phrases."""
         if language == "en" and self.translation_max_lines < 3:
             return self.translation_max_lines
-        return TRANSLATION_OVERFLOW_MAX_LINES
+        return TRANSLATION_OVERFLOW_MAX_LINES if inferred_panel else None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sura_header_top_offset", clamp_header_offset(self.sura_header_top_offset))
@@ -417,6 +416,7 @@ def calculate_multilingual_subtitle_group_layout(
     video_width: int = 1080,
     video_height: int = 1920,
     safe_margin_sides: int = SAFE_MARGIN_SIDES,
+    vertical_limits: tuple[int, int] | None = None,
 ) -> MultilingualSubtitleGroupLayout:
     """Measure the complete Arabic/translation stack and center it exactly once."""
     if not translation_bounds:
@@ -431,15 +431,19 @@ def calculate_multilingual_subtitle_group_layout(
         + stack_gap_px * (len(translation_bounds) - 1)
     )
     safe = safe_rectangle(video_width, video_height)
-    if total_vis_h > safe["height"]:
-        raise SubtitleError("Arabic and translation blocks exceed the fixed text Safe Zone.")
+    safe_top, safe_bottom = safe["y"], safe["bottom"]
+    if vertical_limits is not None:
+        safe_top = max(safe_top, vertical_limits[0])
+        safe_bottom = min(safe_bottom, vertical_limits[1])
+    if total_vis_h > safe_bottom - safe_top:
+        raise SubtitleError("Arabic and translation blocks exceed the fixed text Safe Zone available for subtitles.")
     all_bounds = (arabic_bounds, *translation_bounds)
     left = min(b.left_offset for b in all_bounds)
     right = max(b.right_offset for b in all_bounds)
     if right - left > safe["width"]:
         raise SubtitleError("Text exceeds the fixed left/right Safe Zone.")
     center_x = min(max(video_width // 2, safe["x"] - left), safe["right"] - right)
-    group_top = min(max(center_y - (total_vis_h // 2), safe["y"]), safe["bottom"] - total_vis_h)
+    group_top = min(max(center_y - (total_vis_h // 2), safe_top), safe_bottom - total_vis_h)
     group_bottom = group_top + total_vis_h
     arabic_anchor_y = group_top - arabic_bounds.top_offset
     arabic_bottom = group_top + arabic_bounds.height

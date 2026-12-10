@@ -90,8 +90,9 @@ describe("static renderer workspace", () => {
     { languages: ["en", "de"], lines: [3, 4], englishLimit: 3, overflow: false },
     { languages: ["en", "de"], lines: [3, 5], englishLimit: 3, overflow: false },
     { languages: ["en", "de"], lines: [4, 4], englishLimit: 3, overflow: false },
-    { languages: ["en", "de"], lines: [6, 5], englishLimit: 3, overflow: true },
-    { languages: ["en", "de"], lines: [5, 6], englishLimit: 3, overflow: true },
+    { languages: ["en", "de"], lines: [6, 5], englishLimit: 3, overflow: false },
+    { languages: ["en", "de"], lines: [5, 6], englishLimit: 3, overflow: false },
+    { languages: ["en", "de"], lines: [2, 6], englishLimit: 2, overflow: false },
     { languages: ["en", "de"], lines: [3, 4], englishLimit: 2, overflow: true },
   ])("checks $languages with $lines measured lines and an English limit of $englishLimit", ({ languages, lines, englishLimit, overflow }) => {
     const config = StoredConfigSchema.parse({ translation_languages: languages, translation_max_lines: englishLimit });
@@ -99,9 +100,55 @@ describe("static renderer workspace", () => {
     const glyphs = { ...manifest.glyphs };
     lines.forEach((count, index) => {
       const key = layout.glyphs[index + 1];
-      glyphs[key] = { ...glyphs[key], visual_line_ranges: Array.from({ length: count }, (_, n) => [n, n]) };
+      glyphs[key] = {
+        ...glyphs[key],
+        line_count: count,
+        visual_line_ranges: Array.from({ length: count }, (_, n) => [n, n]),
+      };
     });
     expect(selectPreview({ ...manifest, glyphs }, config, "1-line").exceedsLines).toBe(overflow);
+  });
+
+  it("uses the renderer's measured line count for explicit limits", () => {
+    const config = StoredConfigSchema.parse({ translation_max_lines: 1 });
+    const { layout } = selectPreview(manifest, config, "1-line");
+    const key = layout.glyphs[1];
+    const glyphs = {
+      ...manifest.glyphs,
+      [key]: { ...manifest.glyphs[key], line_count: 2, visual_line_ranges: [[0, 10] as [number, number]] },
+    };
+    expect(selectPreview({ ...manifest, glyphs }, config, "1-line").exceedsLines).toBe(true);
+  });
+
+  it("checks measured translation geometry against the sample Safe Zone", () => {
+    const config = StoredConfigSchema.parse({ translation_languages: ["en", "de"], translation_font_size: 30 });
+    const { key, layout, glyphs } = selectPreview(manifest, config, "1-line");
+    const measured = {
+      ...manifest.glyphs,
+      [layout.glyphs[2]]: { ...glyphs[2], line_count: 6 },
+    };
+    const preview = { ...manifest, glyphs: measured };
+    expect(selectPreview(preview, config, "1-line").exceedsSafeZone).toBe(false);
+    const layouts = { ...manifest.layouts, [key]: { ...layout, bottom: 1801 } };
+    expect(selectPreview({ ...preview, layouts }, config, "1-line").exceedsSafeZone).toBe(true);
+    const horizontalLayouts = { ...manifest.layouts, [key]: { ...layout, anchor_x: 0 } };
+    expect(selectPreview({ ...preview, layouts: horizontalLayouts }, config, "1-line").exceedsSafeZone).toBe(true);
+  });
+
+  it("checks the painted header bottom after applying the selected offset", () => {
+    const config = StoredConfigSchema.parse({ header_style: "minimal_capsule", sura_header_top_offset: 60 });
+    const hiddenConfig = { ...config, header_style: "hidden" as const };
+    const { key, layout, header } = selectPreview(manifest, config, "1-line");
+    const { header: hiddenHeader } = selectPreview(manifest, hiddenConfig, "1-line");
+    const atTop = (top: number) => ({
+      ...manifest,
+      header_bottoms: { ...manifest.header_bottoms, [header]: 205, [hiddenHeader]: 0 },
+      layouts: { ...manifest.layouts, [key]: { ...layout, tops: [top, ...layout.tops.slice(1)] } },
+    });
+
+    expect(selectPreview(atTop(215), config, "1-line").entersHeaderArea).toBe(false);
+    expect(selectPreview(atTop(214), config, "1-line").entersHeaderArea).toBe(true);
+    expect(selectPreview(atTop(214), hiddenConfig, "1-line").entersHeaderArea).toBe(false);
   });
 
   it("reports overflow without truncating or changing production max lines", () => {
@@ -117,6 +164,7 @@ describe("static renderer workspace", () => {
     expect(fetcher).toHaveBeenCalledWith(PREVIEW_CATALOG_MANIFEST_URL, { cache: "no-cache" });
     await expect(loadPreviewCatalog(vi.fn(async () => new Response("{}")) as typeof fetch)).rejects.toThrow("incomplete");
     expect(() => validatePreviewManifest({ ...manifest, sample_catalog: undefined })).toThrow("incomplete");
+    expect(() => validatePreviewManifest({ ...manifest, header_bottoms: {} })).toThrow("incomplete");
     expect(() => selectPreview({ ...manifest, headers: {} }, defaults, "2-line")).toThrow("missing");
   });
 

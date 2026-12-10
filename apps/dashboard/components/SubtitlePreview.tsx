@@ -5,7 +5,7 @@ import React, { useEffect, useId, useState } from "react";
 import { AlertCircle, RotateCcw, ZoomIn } from "lucide-react";
 import type { StoredConfig } from "@/lib/schema";
 import {
-  DEFAULT_PREVIEW_CASE, PREVIEW_CASES, loadPreviewCatalog, selectPreview,
+  DEFAULT_PREVIEW_CASE, PREVIEW_CASES, PREVIEW_HEADER_IMAGE_HEIGHT, loadPreviewCatalog, selectPreview,
   type PreviewCase, type PreviewCatalogManifest,
 } from "@/lib/preview-catalog";
 
@@ -62,9 +62,8 @@ export function SubtitlePreview({ config, onRestoreDefaultStyle }: {
   const gap = config.arabic_translation_gap_px;
   const renderCanvas = (detail: boolean) => {
     if (!selected || !manifest) return null;
-    const { layout, glyphs } = selected;
+    const { layout, glyphs, headerShift } = selected;
     const safe = manifest.safe_zone;
-    const headerShift = config.sura_header_top_offset - reelLayout.suraHeaderOffset.default;
     const [left, top, right, bottom] = layout.backing;
     const filterId = `${id}-${detail ? "detail" : "reel"}`;
     const arOutline = { none: 0, minimal: 0.55, thin: 0.75, medium: 1 }[config.text_outline];
@@ -87,7 +86,7 @@ export function SubtitlePreview({ config, onRestoreDefaultStyle }: {
       </defs>
       <image href={backgroundImage} width="1080" height="1920" />
       <rect width="1080" height="1920" fill="black" opacity={manifest.overlay_darkness} />
-      <image href={selected.header} y={headerShift} width={reelLayout.width} height="300" />
+      <image href={selected.header} y={headerShift} width={reelLayout.width} height={PREVIEW_HEADER_IMAGE_HEIGHT} />
       {safeZone && !detail && <rect data-preview-safe-zone="true" x={safe.x} y={safe.y} width={safe.width} height={safe.height} fill="none" stroke="#e2e8f0" strokeOpacity="0.4" strokeWidth="2" strokeDasharray="10 8" />}
       {(config.subtitle_backing === "localized_subtle" || config.subtitle_backing === "soft_translucent") &&
         <rect x={left} y={top} width={right - left} height={bottom - top} fill="#1e1814"
@@ -152,11 +151,13 @@ export function SubtitlePreview({ config, onRestoreDefaultStyle }: {
       </div>}
     </div>
     <div className="static-preview-summary" aria-live="polite">
-      <span>{selected ? `Al-Baqarah · ${selected.sample.verse} · Arabic ${selected.glyphs[0].visual_line_ranges.length} line(s) · ${config.translation_languages.map((lang, i) => `${lang.toUpperCase()} ${selected!.glyphs[i + 1].visual_line_ranges.length} line(s)`).join(" · ")}` : "Static libass catalog"}</span>
+      <span>{selected ? `Al-Baqarah · ${selected.sample.verse} · Arabic ${selected.glyphs[0].line_count} line(s) · ${config.translation_languages.map((lang, i) => `${lang.toUpperCase()} ${selected!.glyphs[i + 1].line_count} line(s)`).join(" · ")}` : "Static libass catalog"}</span>
       {selected && selected.glyphs[0].visual_line_ranges.length > 1 && <span>Arabic clear line gap: {selected.glyphs[0].visual_line_ranges.slice(1).map(([top], i) => `${top - selected!.glyphs[0].visual_line_ranges[i][1]}px`).join(" / ")} · including marks</span>}
       <span>1080 × 1920 · 9:16 · All measurements are final Reel pixels</span>
     </div>
-    {selected?.exceedsLines && <p className="preview-fit-warning" role="status">This sample exceeds your maximum lines. The preview shows the full sample. Each production panel receives its own fit check.</p>}
+    {selected?.exceedsLines && <p className="preview-fit-warning" role="status">This sample exceeds a line setting at the selected size.</p>}
+    {selected?.exceedsSafeZone && <p className="preview-fit-warning" role="status">This sample extends outside the Safe Zone at the selected size.</p>}
+    {selected?.entersHeaderArea && <p className="preview-fit-warning" role="status">This sample extends into the header area at the selected size.</p>}
     {sample && <div className="form-hint preview-note">
       <a href="https://tanzil.net/">{sample.source.arabic}</a>
       {config.translation_languages.map(lang => <React.Fragment key={lang}>
@@ -169,7 +170,7 @@ export function SubtitlePreview({ config, onRestoreDefaultStyle }: {
         <p>{sample.footnotes[lang]}</p>
       </details>)}
     </div>}
-    <p className="form-hint preview-note">The 1–3 line presets refer to the largest Arabic font size. Smaller fonts may wrap differently. Libass supplies glyphs and positions. Browser effects approximate outline, shadow and backing.</p>
+    <p className="form-hint preview-note">This sample uses the selected sizes and libass text positions. The 1–3 line presets refer to the largest Arabic size. The Worker checks each ayah’s panels and translation notes and can fit smaller Arabic text. Browser effects approximate outline, shadow and backing.</p>
     <div className="static-preview-actions"><button type="button" className="btn btn-secondary" onClick={onRestoreDefaultStyle}><RotateCcw size={14} /> Restore Default Style</button><span className="form-hint">Changes the unsaved visual settings only.</span></div>
   </section>;
 }
