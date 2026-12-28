@@ -11,6 +11,16 @@ from engine.subtitles import MODE_STATIC_FULL_AYAH, SubtitleConfig
 
 
 ARABIC_SENTENCE = "عِنْدَمَا تَحْضُرُ الْفُرْصَةُ يُمْكِنُنَا أَنْ نَبْدَأَ الْعَمَلَ الْجَدِيدَ"
+BAQARAH_177 = (
+    "۞ لَّيْسَ ٱلْبِرَّ أَن تُوَلُّوا۟ وُجُوهَكُمْ قِبَلَ ٱلْمَشْرِقِ"
+    " وَٱلْمَغْرِبِ وَلَـٰكِنَّ ٱلْبِرَّ مَنْ ءَامَنَ بِٱللَّهِ وَٱلْيَوْمِ"
+    " ٱلْـَٔاخِرِ وَٱلْمَلَـٰٓئِكَةِ وَٱلْكِتَـٰبِ وَٱلنَّبِيِّـۧنَ وَءَاتَى"
+    " ٱلْمَالَ عَلَىٰ حُبِّهِۦ ذَوِى ٱلْقُرْبَىٰ وَٱلْيَتَـٰمَىٰ وَٱلْمَسَـٰكِينَ"
+    " وَٱبْنَ ٱلسَّبِيلِ وَٱلسَّآئِلِينَ وَفِى ٱلرِّقَابِ وَأَقَامَ ٱلصَّلَوٰةَ"
+    " وَءَاتَى ٱلزَّكَوٰةَ وَٱلْمُوفُونَ بِعَهْدِهِمْ إِذَا عَـٰهَدُوا۟ ۖ"
+    " وَٱلصَّـٰبِرِينَ فِى ٱلْبَأْسَآءِ وَٱلضَّرَّآءِ وَحِينَ ٱلْبَأْسِ ۗ"
+    " أُو۟لَـٰٓئِكَ ٱلَّذِينَ صَدَقُوا۟ ۖ وَأُو۟لَـٰٓئِكَ هُمُ ٱلْمُتَّقُونَ"
+)
 FONTS = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 
 
@@ -96,3 +106,36 @@ class ArabicOverflowFitTests(unittest.TestCase):
         with self.assertRaises(SubtitlePreflightError) as caught:
             preflight_subtitle_layout(self.request(self.ayah(57, 12)), config)
         self.assertEqual((caught.exception.language, caught.exception.font_size), ("ar", 72))
+
+    def test_full_2_177_may_use_four_measured_arabic_lines(self):
+        ayah = replace(self.ayah(177, 1), arabic_text=BAQARAH_177)
+        request = self.request(ayah)
+        (panel,) = preflight_subtitle_layout(request, self.config).panels
+        self.assertEqual(panel.arabic_lines, 4)
+        self.assertGreaterEqual(panel.arabic_font_size, 72)
+        self.assertLess(panel.arabic_font_size, 160)
+
+        ass = generate_ass_subtitles(request, self.config)
+        arabic_events = [line for line in ass.splitlines() if ",QuranPhraseAr," in line]
+        self.assertTrue(arabic_events)
+        for event in arabic_events:
+            self.assertTrue(event.endswith(ayah.arabic_text))
+
+    def test_same_wrapping_on_another_ayah_is_still_limited_to_three_lines(self):
+        request = self.request(replace(self.ayah(178, 1), arabic_text=BAQARAH_177))
+        with self.assertRaises(SubtitlePreflightError) as caught:
+            preflight_subtitle_layout(request, self.config)
+        self.assertEqual((caught.exception.language, caught.exception.allowed_lines), ("ar", 3))
+
+    def test_inexact_arabic_labeled_2_177_does_not_receive_a_fourth_line(self):
+        request = self.request(self.ayah(177, 7))
+        with self.assertRaises(SubtitlePreflightError) as caught:
+            preflight_subtitle_layout(request, self.config)
+        self.assertEqual((caught.exception.language, caught.exception.allowed_lines), ("ar", 3))
+
+    def test_full_2_177_respects_an_explicit_one_line_limit(self):
+        config = replace(self.config, subtitle_config=replace(self.config.subtitle_config, arabic_max_lines=1))
+        request = self.request(replace(self.ayah(177, 1), arabic_text=BAQARAH_177))
+        with self.assertRaises(SubtitlePreflightError) as caught:
+            preflight_subtitle_layout(request, config)
+        self.assertEqual((caught.exception.language, caught.exception.allowed_lines), ("ar", 1))

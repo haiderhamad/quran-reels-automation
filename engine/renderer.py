@@ -36,6 +36,7 @@ from engine.bilingual_alignments import (
     DEFAULT_BILINGUAL_ALIGNMENT_ROOT, PACKAGED_BILINGUAL_ALIGNMENT_ROOT, load_bilingual_alignment,
 )
 
+from engine.calm_reels_cycle import FreshCycleError, require_owner_ayah_source
 from engine.subtitles import (
     MultilingualPhrasePanel,
     MultilingualSubtitleGroupLayout,
@@ -967,6 +968,20 @@ def _select_measured_phrase_plan(
                 f"{ayah.surah_number}:{ayah.ayah_number}."
             )
 
+        arabic_fallback_lines = 3
+        if (
+            sub_cfg.arabic_max_lines == 2
+            and (ayah.surah_number, ayah.ayah_number) == (2, 177)
+            and not inferred_plan
+            and len(phrase_panels) == 1
+        ):
+            try:
+                require_owner_ayah_source("2:177", ayah.arabic_text)
+            except FreshCycleError:
+                # Only the exact source may receive the fourth line.
+                pass
+            else:
+                arabic_fallback_lines = 4
         measured: list[_MeasuredPhrasePanel] = []
         plan_fits = True
         for panel in phrase_panels:
@@ -1038,7 +1053,7 @@ def _select_measured_phrase_plan(
 
             # If the whole subtitle stack overflows the Safe Zone, retry with
             # smaller Arabic text even when its original line count fits.
-            line_limit = 3 if needs_arabic_fallback else sub_cfg.arabic_max_lines
+            line_limit = arabic_fallback_lines if needs_arabic_fallback else sub_cfg.arabic_max_lines
             first_size = (
                 max(MIN_ARABIC_FONT_SIZE, preferred_size - ARABIC_FIT_STEP_PX)
                 if needs_arabic_fallback else preferred_size

@@ -11,6 +11,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping, Optional, Sequence
 
+from engine.config import MAXIMUM_ALLOWED_DURATION_SECONDS, MINIMUM_ALLOWED_DURATION_SECONDS
 from engine.reel_theme_policy import eligible_verse_keys, evaluate_range
 
 
@@ -192,8 +193,14 @@ class StoredConfig:
             )
         if self.min_duration_seconds > self.max_duration_seconds:
             raise StorageError("min_duration_seconds cannot exceed max_duration_seconds.")
-        if self.min_duration_seconds < 10.0 or self.max_duration_seconds > 60.0:
-            raise StorageError("Duration bounds must stay within 10.0 to 60.0 seconds.")
+        if (
+            self.min_duration_seconds < MINIMUM_ALLOWED_DURATION_SECONDS
+            or self.max_duration_seconds > MAXIMUM_ALLOWED_DURATION_SECONDS
+        ):
+            raise StorageError(
+                f"Duration bounds must stay within {MINIMUM_ALLOWED_DURATION_SECONDS:.1f} "
+                f"to {MAXIMUM_ALLOWED_DURATION_SECONDS:.1f} seconds."
+            )
         if self.background_clip_strategy not in ("auto_prefer_single", "single", "multiple"):
             raise StorageError("background_clip_strategy must be auto_prefer_single, single, or multiple.")
         if self.target_background_clips < 1 or self.target_background_clips > 3:

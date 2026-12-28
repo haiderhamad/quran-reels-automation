@@ -126,33 +126,19 @@ describe("StoredConfigSchema", () => {
     ).toThrow();
   });
 
-  it("rejects duration out of bounds (<10s or >60s)", () => {
+  it("rejects duration out of bounds (<10s or >70s)", () => {
     expect(() => StoredConfigSchema.parse({ min_duration_seconds: 5.0 })).toThrow();
-    expect(() => StoredConfigSchema.parse({ max_duration_seconds: 60.5 })).toThrow();
-    expect(() => StoredConfigSchema.parse({ max_duration_seconds: 65.0 })).toThrow();
+    expect(() => StoredConfigSchema.parse({ max_duration_seconds: 70.5 })).toThrow();
   });
 
-  it("accepts valid max_duration values (30, 45, 50, 60 seconds)", () => {
-    for (const maxSec of [30.0, 45.0, 50.0, 60.0]) {
+  it("accepts the new duration ceiling and retains lower configured maxima", () => {
+    for (const maxSec of [30.0, 45.0, 50.0, 60.0, 70.0]) {
       const parsed = StoredConfigSchema.parse({
         min_duration_seconds: 10.0,
         max_duration_seconds: maxSec,
       });
       expect(parsed.max_duration_seconds).toBe(maxSec);
     }
-  });
-
-  it("verifies SettingsForm Max Duration input HTML constraints (min=10, max=60, step=0.5)", () => {
-    const fs = require("fs");
-    const path = require("path");
-    const content = fs.readFileSync(
-      path.resolve(__dirname, "../components/SettingsForm.tsx"),
-      "utf8"
-    );
-    expect(content).toMatch(/id="max-duration"[\s\S]*?min="10"[\s\S]*?max="60"[\s\S]*?step="0.5"/);
-    expect(content).toContain("Allowed: 10.0 to 60.0s (normal range)");
-    expect(content).toMatch(/id="min-duration"[\s\S]*?min="10"[\s\S]*?max="30"[\s\S]*?step="0.5"/);
-    expect(content).toContain("Allowed: 10.0 to 30.0s");
   });
 
   it("rejects target_background_clips out of bounds (<1 or >3)", () => {

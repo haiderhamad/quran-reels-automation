@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import reelLayout from "../reel-layout.json";
-import { StoredConfig } from "@/lib/schema";
+import { MAX_REEL_DURATION_SECONDS, type StoredConfig } from "@/lib/schema";
 import { SystemConnectionStatus } from "@/lib/system";
 import { SubtitlePreview } from "@/components/SubtitlePreview";
 import { DEFAULT_PREVIEW_STYLE } from "@/lib/preview-catalog";
@@ -276,7 +276,7 @@ export function SettingsForm({
               id="max-duration"
               type="number"
               min="10"
-              max="60"
+              max={MAX_REEL_DURATION_SECONDS}
               step="0.5"
               value={config.max_duration_seconds}
               onChange={(e) =>
@@ -284,7 +284,7 @@ export function SettingsForm({
               }
               className="form-input"
             />
-            <p className="form-hint">Allowed: 10.0 to 60.0s (normal range)</p>
+            <p className="form-hint">Allowed: 10.0 to {MAX_REEL_DURATION_SECONDS.toFixed(1)}s</p>
           </div>
         </div>
 

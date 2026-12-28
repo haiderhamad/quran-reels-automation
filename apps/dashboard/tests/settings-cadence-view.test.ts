@@ -9,6 +9,17 @@ vi.mock("../components/SubtitlePreview", () => ({ SubtitlePreview: () => null })
 
 import { SettingsForm } from "../components/SettingsForm";
 
+it("offers a maximum of seventy seconds while displaying the existing saved duration", () => {
+  const config = StoredConfigSchema.parse({ max_duration_seconds: 60 });
+  const html = renderToStaticMarkup(React.createElement(SettingsForm, {
+    initialConfig: config, configWritable: true,
+    systemStatus: { scheduler: "active" } as SystemConnectionStatus,
+  }));
+  expect(html).toMatch(/<input[^>]*id="max-duration"[^>]*min="10"[^>]*max="70"[^>]*step="0.5"[^>]*value="60"/);
+  expect(html).toContain("Allowed: 10.0 to 70.0s");
+  expect(html).toMatch(/<input[^>]*id="min-duration"[^>]*min="10"[^>]*max="30"[^>]*step="0.5"/);
+});
+
 describe("editable Admin Dashboard publishing times", () => {
   it("renders time inputs for existing stable slots in Europe/Berlin", () => {
     const config = StoredConfigSchema.parse({
