@@ -3,6 +3,7 @@ import reelLayout from "../reel-layout.json";
 import { TOTAL_CANONICAL_AYAHS } from "./canonical-quran";
 
 export const CURRENT_SCHEMA_VERSION = 1;
+export const MAX_REEL_DURATION_SECONDS = 70;
 export const VALID_SLOTS = ["morning", "evening", "test"] as const;
 export const VALID_RUN_KINDS = ["test", "manual_production", "scheduled"] as const;
 export const VALID_STATUSES = ["STARTED", "SUCCESS", "FAILED"] as const;
@@ -133,12 +134,12 @@ const StoredConfigObjectSchema = z
     min_duration_seconds: z
       .number()
       .min(10.0, "min_duration_seconds must be at least 10.0")
-      .max(60.0, "min_duration_seconds cannot exceed 60.0")
+      .max(MAX_REEL_DURATION_SECONDS, `min_duration_seconds cannot exceed ${MAX_REEL_DURATION_SECONDS}`)
       .default(15.0),
     max_duration_seconds: z
       .number()
       .min(10.0, "max_duration_seconds must be at least 10.0")
-      .max(60.0, "max_duration_seconds cannot exceed 60.0")
+      .max(MAX_REEL_DURATION_SECONDS, `max_duration_seconds cannot exceed ${MAX_REEL_DURATION_SECONDS}`)
       .default(45.0),
     background_clip_strategy: z
       .enum(["auto_prefer_single", "single", "multiple"])

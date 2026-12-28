@@ -26,9 +26,13 @@ class DurationConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, "below 10"):
             DurationConfig(minimum_duration=9, maximum_duration=20)
 
-    def test_maximum_above_sixty_is_rejected(self) -> None:
-        with self.assertRaisesRegex(ConfigurationError, "exceed 60"):
-            DurationConfig(minimum_duration=15, maximum_duration=61)
+    def test_seventy_seconds_is_a_valid_maximum(self) -> None:
+        config = DurationConfig(minimum_duration=10, maximum_duration=70)
+        self.assertEqual(config.maximum_duration, 70.0)
+
+    def test_maximum_above_seventy_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ConfigurationError, "exceed 70"):
+            DurationConfig(minimum_duration=15, maximum_duration=70.5)
 
     def test_minimum_greater_than_maximum_is_rejected(self) -> None:
         with self.assertRaisesRegex(ConfigurationError, "less than or equal"):

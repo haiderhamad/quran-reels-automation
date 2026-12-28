@@ -163,6 +163,12 @@ class TestStoredConfigModel(unittest.TestCase):
         self.assertFalse(cfg.reciter_reuse_confirmed)
         self.assertEqual(cfg.schema_version, 1)
 
+    def test_duration_maximum_survives_config_roundtrip(self) -> None:
+        for seconds in (45.0, 60.0, 70.0):
+            with self.subTest(max_duration_seconds=seconds):
+                config = stored_config_from_dict({"max_duration_seconds": seconds})
+                self.assertEqual(stored_config_to_dict(config)["max_duration_seconds"], seconds)
+
     def test_stored_config_validation_rules(self) -> None:
         # Unsupported schema version
         with self.assertRaises(StorageError):
@@ -178,7 +184,7 @@ class TestStoredConfigModel(unittest.TestCase):
         with self.assertRaises(StorageError):
             StoredConfig(min_duration_seconds=5.0)  # below 10.0
         with self.assertRaises(StorageError):
-            StoredConfig(max_duration_seconds=65.0)  # above 60.0
+            StoredConfig(max_duration_seconds=70.5)
         with self.assertRaises(StorageError):
             StoredConfig(min_duration_seconds=25.0, max_duration_seconds=20.0)
 
