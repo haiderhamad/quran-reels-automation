@@ -88,7 +88,7 @@ from engine.translation import (
     fetch_translation_data_for_language,
 )
 from engine.verses import (
-    VerseCandidate, VerseSelectionError, select_verse_candidate,
+    OwnerDurationError, VerseCandidate, VerseSelectionError, select_verse_candidate,
     long_owner_window, select_owner_v1_ayah_candidate,
 )
 from engine.calm_reels_cycle import FreshCycleError, owner_ordered_keys, require_owner_ayah_source
@@ -460,6 +460,18 @@ def _catalog_evidence(ayahs, preflight):
                 or evidence.get("pilot_bundle_sha256") != word_sync.SAMPLE_SHA256):
             raise ValueError("Word timing evidence mismatch")
     return preflight.ayahs
+
+
+def _measured_owner_overflow(
+    error: SubtitlePreflightError, keys: tuple[str, ...], languages: Sequence[str],
+) -> dict | None:
+    """Allow only a measured overflow on a known member, never a probe error."""
+    if (error.verse_key not in keys or error.language not in ("ar", *languages)
+            or not error.attempted_boundaries or type(error.allowed_lines) is not int
+            or type(error.required_lines) is not int or not 0 < error.allowed_lines < error.required_lines):
+        return None
+    return {"verse_key": error.verse_key, "language": error.language,
+            "allowed_lines": error.allowed_lines, "required_lines": error.required_lines}
 
 
 def _prioritize_authorized_surahs(
@@ -1002,6 +1014,14 @@ def generate_reel(
                     break
             except GenerationError:
                 raise
+            except OwnerDurationError as error:
+                if request.owner_ayah_key is None:
+                    raise GenerationError(str(error)) from error
+                return RunResult(
+                    success=False, slot=request.slot, failure_reason=str(error),
+                    stages_completed=(*stages, STAGE_FAILED),
+                    provenance={"owner_duration_ms": error.duration_ms, "owner_hold_reason": str(error)},
+                )
             except VerseSelectionError as error:
                 if request.owner_ayah_key is not None:
                     raise GenerationError(str(error)) from error
@@ -1126,11 +1146,38 @@ def generate_reel(
                     config=request.render_config,
                 )
             except SubtitlePreflightError as err:
+                if production and request.owner_ayah_key is not None:
+                    measured = _measured_owner_overflow(err, keys, request.translation_languages)
+                    if measured:
+                        return RunResult(
+                            success=False, slot=request.slot, surah_number=selected_surah,
+                            first_ayah=first_ayah, last_ayah=last_ayah,
+                            failure_reason=(f"SUBTITLE_PREFLIGHT_FAILED; verse_key={selected_surah}:"
+                                            f"{first_ayah}-{last_ayah}; reason={err}"),
+                            stages_completed=(*stages, STAGE_FAILED),
+                            provenance={"owner_layout": measured,
+                                        "owner_hold_reason": "OWNER_V1_MEASURED_LAYOUT_OVERFLOW",
+                                        "owner_duration_ms": round(selected_candidate.duration_seconds * 1000)},
+                        )
                 raise GenerationError(
                     f"SUBTITLE_PREFLIGHT_FAILED; verse_key={selected_surah}:"
                     f"{first_ayah}-{last_ayah}; reason={err}"
                 ) from err
             except Exception as err:
+                refusal = err.__cause__
+                if (production and request.owner_ayah_key is not None
+                        and request.render_config.word_sync_catalog
+                        and isinstance(refusal, word_sync.TimingRefusal) and refusal.verse_key in keys):
+                    return RunResult(
+                        success=False, slot=request.slot, surah_number=selected_surah,
+                        first_ayah=first_ayah, last_ayah=last_ayah,
+                        failure_reason=f"SUBTITLE_PREFLIGHT_FAILED; verse_key={refusal.verse_key}; reason={err}",
+                        stages_completed=(*stages, STAGE_FAILED),
+                        provenance={"owner_layout": {"verse_key": refusal.verse_key, "issue": refusal.issue,
+                                                     "bundle": catalog_sync.TIMING_HASH},
+                                    "owner_hold_reason": "OWNER_V1_WORD_TIMING_REFUSED",
+                                    "owner_duration_ms": round(selected_candidate.duration_seconds * 1000)},
+                    )
                 raise GenerationError(
                     f"SUBTITLE_PREFLIGHT_FAILED; verse_key={selected_surah}:"
                     f"{first_ayah}-{last_ayah}; reason={err}"
@@ -2188,6 +2235,7 @@ def generate_reel(
                     render_ayahs[0].arabic_text.encode("utf-8")
                 ).hexdigest(),
                 "ayah_key": request.owner_ayah_key,
+                "audio_duration_ms": round(selected_candidate.duration_seconds * 1000),
                 **({"long_owner_window": long_window} if long_window else {}),
                 **({"source_audio_window": {
                     "recording_sha256": FATIHA_READ_92_MP3_SHA256,

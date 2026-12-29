@@ -90,6 +90,7 @@ class FreshCycleSnapshot:
     cycle_number: int
     started_at: str
     confirmed_ayahs: frozenset[str]
+    held_keys: frozenset[str] = frozenset()
 
     @classmethod
     def from_supabase_rows(
@@ -152,7 +153,7 @@ class NextPassageDecision:
 class OwnerNextAyahDecision:
     """Read-only editorial order, not technical approval or a publish reservation."""
 
-    state: str  # READY_FOR_TECHNICAL_PREFLIGHT | COMPLETE_PENDING_VERIFIED_ROLLOVER
+    state: str  # READY_FOR_TECHNICAL_PREFLIGHT | HELD_FOR_REVIEW | COMPLETE_PENDING_VERIFIED_ROLLOVER
     cycle_number: int
     next_ayah_key: str | None
     confirmed_count: int
@@ -167,7 +168,7 @@ def choose_next_owner_ayah(
     reviewed_passages: Sequence[tuple[str, ...]] | None = None,
     reviewed_approvals: Sequence[ReviewedPassageApproval] = (),
 ) -> OwnerNextAyahDecision:
-    """Select the FIRST unconfirmed owner key, independent of retired topic grants.
+    """Select the first unconfirmed, unheld key in the frozen owner order.
 
     Publishing still requires authenticated Quran text/hash, genuine recitation,
     context integrity, media safety, content rights, atomic dedupe reservation,
@@ -189,6 +190,9 @@ def choose_next_owner_ayah(
     active = set(sequence)
     if not cycle.confirmed_ayahs.issubset(active | LEGACY_RECEIPT_AYAH_KEYS):
         raise FreshCycleError("FRESH_CYCLE_RECEIPT_INVALID")
+    held = cycle.held_keys
+    if not isinstance(held, frozenset) or not held.issubset(active - cycle.confirmed_ayahs):
+        raise FreshCycleError("OWNER_V1_HOLDS_INVALID")
     approved = REVIEWED_OWNER_PASSAGES if reviewed_passages is None else reviewed_passages
     if not isinstance(approved, (list, tuple)):
         raise FreshCycleError("OWNER_V1_REVIEWED_REGISTRY_INVALID")
@@ -207,20 +211,22 @@ def choose_next_owner_ayah(
         if seen.intersection(members):
             raise FreshCycleError("OWNER_V1_REVIEWED_PASSAGE_OVERLAP")
         seen.update(members)
+        if held.intersection(members) and not members.issubset(held):
+            raise FreshCycleError("OWNER_V1_REVIEWED_PASSAGE_PARTIALLY_HELD")
         confirmed = members.intersection(cycle.confirmed_ayahs)
         if confirmed and len(confirmed) != len(reviewed):
             raise FreshCycleError("OWNER_V1_REVIEWED_PASSAGE_PARTIALLY_CONFIRMED")
-    missing = (key for key in sequence if key not in cycle.confirmed_ayahs)
+    missing = (key for key in sequence if key not in cycle.confirmed_ayahs and key not in held)
     pending, second = next(missing, None), next(missing, None)
     neighbour = None
     if pending is not None:
         surah, verse = pending.split(':')
-        if second == f'{surah}:{int(verse) + 1}':
+        if second == f'{surah}:{int(verse) + 1}' and (second not in seen or pending in seen):
             neighbour = second
     return OwnerNextAyahDecision(
         state=(
             "READY_FOR_TECHNICAL_PREFLIGHT"
-            if pending is not None else "COMPLETE_PENDING_VERIFIED_ROLLOVER"
+            if pending is not None else "HELD_FOR_REVIEW" if held else "COMPLETE_PENDING_VERIFIED_ROLLOVER"
         ),
         cycle_number=cycle.cycle_number,
         next_ayah_key=pending,

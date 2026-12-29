@@ -12,19 +12,49 @@ EXTRA_HASH = "e2cba8144cce33558f610147d33dcf82819929c7ae88c20ae942211499e53ed0"
 MEANING_HASH = "4d30a63c90340c3afcb6b40cd84ede80ca3c71156cba750ceb4425f346e79228"
 CONFIRMATION_HASH = "c57f7b6401797985d5cf9c02ca6f39dec1ed025e8c7a5a8699227d40025c086a"
 REPETITION_HASH = "f9d4aa53d5234ed7fe3196c34a3b69ff5b83261e9e3fc4d6d508ff17a042aa74"
+CTC_HASH = "c148bec8b2383040a5119da63db1e25d9286ea6d90bba86c793c89c4f18e7b22"
 TIMING_HASH = hashlib.sha256("".join((
-    SOURCE_HASH, RECHECK_HASH, EXTRA_HASH, word_windows.WINDOW_HASH, MEANING_HASH, CONFIRMATION_HASH, REPETITION_HASH,
+    SOURCE_HASH, RECHECK_HASH, EXTRA_HASH, word_windows.WINDOW_HASH, MEANING_HASH, CONFIRMATION_HASH, REPETITION_HASH, CTC_HASH,
 )).encode("ascii")).hexdigest()
 TEXT_HASH = "02e55124c356c42344c4d39f477677ac3027308ecc4fb2cfbf2020bdd7da5e92"
 EDITIONS = {"en": (0, "english_rwwad", "1.0.19"), "de": (1, "german_rwwad", "1.0.15")}
 
 
-@lru_cache(maxsize=7)
+@lru_cache(maxsize=8)
 def _load(filename, expected):
     raw = Path(__file__).with_name(filename).read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected:
         raise word_sync.SyncError("Word evidence changed")
     return json.loads(raw)
+
+
+def _ctc_events(item, proof):
+    """Use paired, reviewed CTC anchors only on linear, source-bound clocks."""
+    events = item["events"].copy()
+    start, end = item["source"]["start"], item["source"]["end"]
+    if [row[0] for row in events] != list(range(1, len(events) + 1)):
+        raise word_sync.SyncError("CTC cannot resolve repetitions")
+    previous = 0
+    for first, second in proof:
+        pos, left, right, score = first
+        if not previous < pos <= len(events) or second[0] != pos:
+            raise word_sync.SyncError("CTC position mismatch")
+        previous = pos
+        _, old_left, old_right, old_score = events[pos - 1]
+        opening = pos == 1 and (old_left < start or old_score < word_sync.MIN_CONFIDENCE)
+        closing = pos == len(events) and old_right > end + 500
+        if not (opening or closing or old_score < word_sync.MIN_CONFIDENCE):
+            raise word_sync.SyncError("Unexpected CTC override")
+        for _, onset, stop, confidence in (first, second):
+            if not (start <= onset < end and onset < stop <= end + 500
+                    and .8 <= confidence <= 1 and abs(onset - left) <= 40 and abs(stop - right) <= 40
+                    and (160 <= onset - start <= 500 if opening else abs(onset - old_left) <= 160)
+                    and (stop >= end if closing else abs(stop - old_right) <= 160)):
+                raise word_sync.SyncError("Unconfirmed CTC boundary")
+        events[pos - 1] = [pos, left if opening else old_left, right if closing else old_right,
+                           min(score, second[3])]
+    word_sync._check_rows(events)
+    return events
 
 
 def record(key):
@@ -41,6 +71,11 @@ def record(key):
     repetition = _load("word_repetitions.json", REPETITION_HASH).get(key)
     if repetition:
         item = {**item, "repetition": repetition}
+    proof = _load("word_ctc.json", CTC_HASH).get(key)
+    if proof:
+        if retry == "order" or repetition or confirmation:
+            raise word_sync.SyncError("Conflicting CTC evidence")
+        item = {**item, "events": _ctc_events(item, proof)}
     adaptive = retry is not None
     phrases = _load("word_phrases.json", MEANING_HASH).get(key, {})
     return {**item, "phrases": phrases, "adaptive_pages": adaptive,

@@ -24,6 +24,29 @@ class CatalogSyncTests(unittest.TestCase):
         self.req = RenderRequest(2, "البقرة", "Al-Baqarah", (self.ayah,), "", (), "")
         self.cfg = RenderConfig(word_sync_catalog=True, fonts_dir=str(ROOT/"assets/fonts"))
 
+    def test_ctc_repair_keeps_original_window_order_and_internal_edges(self):
+        raw = json.loads((ROOT / "engine/word_catalog.json").read_text())
+        proof = json.loads((ROOT / "engine/word_ctc.json").read_text())
+        self.assertIn("26:109", proof)
+        for key in proof:
+            original = raw[key]
+            result = catalog_sync.record(key)
+            self.assertEqual(original["source"], result["source"])
+            self.assertEqual([x[0] for x in original["events"]], [x[0] for x in result["events"]])
+            self.assertEqual([x[1] for x in original["events"][1:]],
+                             [x[1] for x in result["events"][1:]])
+            self.assertEqual([x[2] for x in original["events"][:-1]],
+                             [x[2] for x in result["events"][:-1]])
+            self.assertFalse(result.get("order_conflict"))
+
+    def test_ctc_disagreement_or_weak_support_fails_closed(self):
+        from engine import word_sync as ws
+        original = json.loads((ROOT / "engine/word_catalog.json").read_text())["26:109"]
+        for bad in ([1, 799900, 802100, .98], [1, 799260, 802100, .3],
+                    [1, 799260, 802400, .98], [2, 799260, 802100, .98]):
+            with self.assertRaises(ws.SyncError):
+                catalog_sync._ctc_events(original, [[[1, 799260, 802100, .97], bad]])
+
     def test_native_preflight_without_audio_and_final_audio_guard(self):
         report = preflight_subtitle_layout(self.req, self.cfg)
         self.assertGreaterEqual(len(report.panels), 8)
@@ -220,7 +243,7 @@ class CatalogSyncTests(unittest.TestCase):
                             if original[1] in highlighted:
                                 self.assertGreaterEqual(row[3], ws.MIN_CONFIDENCE, key)
                 outcomes["pass"] += 1
-        self.assertEqual(outcomes, {"pass": 2138, "window": 53, "weak": 10, "boundary": 7})
+        self.assertEqual(outcomes, {"pass": 2165, "window": 30, "weak": 10, "boundary": 3})
 
     def test_reviewed_repetition_restores_both_readings_and_preserves_window(self):
         from engine import word_sync as ws

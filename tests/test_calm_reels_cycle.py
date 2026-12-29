@@ -240,7 +240,7 @@ class SupabaseFreshCycleReadOnlyTests(TestCase):
             seen.append((method,url,kwargs.get("params")))
             if url.endswith("calm_reels_v1_cycle_state"):
                 value=[dict(STATE)]
-            elif url.endswith("calm_reels_v1_confirmed_posts"):
+            elif url.endswith(("calm_reels_v1_confirmed_posts", "calm_reels_v1_slot_attempts")):
                 value=[]
             else:
                 raise AssertionError("Attempted old state or external network read")
@@ -250,7 +250,7 @@ class SupabaseFreshCycleReadOnlyTests(TestCase):
         store=SupabaseStateStore(SupabaseConfig("https://fake.supabase.co","unit-test-key"),session=session)
         snap=store.load_calm_reels_v1_fresh_cycle()
         self.assertEqual((snap.cycle_number,snap.confirmed_count,snap.next_ayah_key),(1,0,"1:1"))
-        self.assertEqual(len(seen),2)
+        self.assertEqual(len(seen),3)
         self.assertTrue(all(action=="GET" for action,*_ in seen))
         self.assertEqual(
             seen[0][2]["select"], "catalog_id,catalog_sha256,total_ayahs,cycle_number,started_at",

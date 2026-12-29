@@ -23,7 +23,7 @@ if str(REPOSITORY_ROOT) not in sys.path:
 from engine.scheduler import (
     DEFAULT_GRACE_WINDOW_MINUTES,
     berlin_now,
-    is_slot_due,
+    due_slot_date,
     production_schedule_entries,
 )
 from engine.supabase_state import SupabaseConfig, SupabaseStateStore
@@ -114,7 +114,8 @@ def evaluate_and_claim_due_slot(
     )
 
     for entry in enabled_entries:
-        if not is_slot_due(entry.time, now=local_dt, grace_window_minutes=grace_window_minutes):
+        local_date = due_slot_date(entry.time, now=local_dt, grace_window_minutes=grace_window_minutes)
+        if local_date is None:
             continue
 
         print(

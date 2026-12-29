@@ -193,7 +193,17 @@ def confirm_owner_v1_facebook_delivery(
         or (not decision.reviewed_ayah_keys and record.first_ayah != record.last_ayah
             and decision.pending_successor != f'{record.surah_number}:{record.last_ayah}')):
         raise FacebookVerificationError('OWNER_V1_FIRST_PENDING_CHANGED')
-    verified = verify_owner_v1_facebook_delivery(record, buffer=buffer, facebook_channel_id=facebook_channel_id,
+    # A previous save may have committed while its receipt RPC did not. Rebuild
+    # the exact original digest from a fresh read, never overwrite a later proof.
+    repair = record.facebook_status == 'SUCCESS'
+    candidate = record
+    if repair:
+        observed = _utc(record.facebook_published_at, "OWNER_V1_VERIFICATION_TIME_INVALID")
+        if observed > (now or datetime.now(timezone.utc)):
+            raise FacebookVerificationError("OWNER_V1_VERIFICATION_TIME_INVALID")
+        candidate = replace(record, facebook_status='ACCEPTED', facebook_media_id=record.buffer_post_id)
+        now = observed
+    verified = verify_owner_v1_facebook_delivery(candidate, buffer=buffer, facebook_channel_id=facebook_channel_id,
                                                  expected_public_media_url=expected_public_media_url, now=now)
     proof = dict(schema='owner-v1-facebook-verified-delivery-v1', evidence_source='buffer',
         buffer_channel_id=verified.buffer_channel_id, sent_at=verified.sent_at,
@@ -204,10 +214,14 @@ def confirm_owner_v1_facebook_delivery(
         facebook_reel_url=verified.permalink_url, facebook_published_at=verified.verified_at,
         buffer_post_status='sent', facebook_failure_reason=None,
         provenance={**record.provenance, 'owner_v1': {**owner, 'facebook_verification': proof}})
-    try:
-        store.save_run(updated)
-    except Exception as error:
-        raise FacebookVerificationError('OWNER_V1_VERIFIED_RUN_SAVE_FAILED') from error
+    if repair:
+        if updated != record:
+            raise FacebookVerificationError('OWNER_V1_SAVED_PROOF_MISMATCH')
+    else:
+        try:
+            store.save_run(updated)
+        except Exception as error:
+            raise FacebookVerificationError('OWNER_V1_VERIFIED_RUN_SAVE_FAILED') from error
     try:
         result = store.record_calm_reels_v1_verified_facebook_post(cycle_number=verified.cycle_number,
             run_id=record.run_id, facebook_video_id=verified.facebook_video_id,

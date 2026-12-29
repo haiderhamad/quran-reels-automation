@@ -91,12 +91,20 @@ def is_slot_due(
     now: Optional[datetime.datetime] = None,
     grace_window_minutes: int = DEFAULT_GRACE_WINDOW_MINUTES,
 ) -> bool:
-    """Return True if local Berlin wall-clock time is at or within the grace window after slot_time."""
-    local_now = berlin_now(now)
-    current_minutes = local_now.hour * 60 + local_now.minute
-    slot_minutes = _hhmm_to_minutes(slot_time)
-    elapsed = current_minutes - slot_minutes
-    return 0 <= elapsed <= grace_window_minutes
+    return due_slot_date(slot_time, now, grace_window_minutes) is not None
+
+
+def due_slot_date(
+    slot_time: str,
+    now: Optional[datetime.datetime] = None,
+    grace_window_minutes: int = DEFAULT_GRACE_WINDOW_MINUTES,
+) -> str | None:
+    """Resolve the original Berlin calendar day, including yesterday's late slots."""
+    local = berlin_now(now)
+    elapsed = local.hour * 60 + local.minute - _hhmm_to_minutes(slot_time)
+    if elapsed % 1440 > grace_window_minutes:
+        return None
+    return (local.date() - datetime.timedelta(days=int(elapsed < 0))).isoformat()
 
 
 def due_schedule_entries(
@@ -104,7 +112,7 @@ def due_schedule_entries(
     now: Optional[datetime.datetime] = None,
     grace_window_minutes: int = DEFAULT_GRACE_WINDOW_MINUTES,
 ) -> tuple[PublishingScheduleEntry, ...]:
-    """Return today's enabled entries whose Berlin wall-clock time is due within the grace window."""
+    """Return enabled entries whose Berlin wall-clock time is due within the grace window."""
     return tuple(
         entry
         for entry in sorted_enabled_schedule(entries)
@@ -169,21 +177,22 @@ def scheduler_tick(
 
     due = due_schedule_entries(
         production_schedule_entries(config.publishing_schedule),
-        now=now,
+        now=local_now,
         grace_window_minutes=grace_window_minutes,
     )
     dispatched: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
     for entry in due:
-        if run_exists(local_date, entry.id):
+        slot_date = due_slot_date(entry.time, local_now, grace_window_minutes)
+        if slot_date is None or run_exists(slot_date, entry.id):
             skipped.append(entry.id)
             continue
-        if not claim_slot(local_date, entry.id):
+        if not claim_slot(slot_date, entry.id):
             skipped.append(entry.id)
             continue
         try:
-            dispatch_slot(local_date, entry.id)
+            dispatch_slot(slot_date, entry.id)
             dispatched.append(entry.id)
         except Exception:
             failed.append(entry.id)

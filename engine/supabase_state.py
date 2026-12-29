@@ -13,7 +13,7 @@ import json
 import math
 import os
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Mapping, Optional, Sequence
 
 import requests
@@ -285,7 +285,35 @@ class SupabaseStateStore:
         )
         if len(posts) > MAX_CYCLE_RECEIPTS:
             raise FreshCycleError("FRESH_CYCLE_RECEIPT_OVERFLOW")
-        return FreshCycleSnapshot.from_supabase_rows(state, posts)
+        snapshot = FreshCycleSnapshot.from_supabase_rows(state, posts)
+        attempts = self._get_paginated(
+            "calm_reels_v1_slot_attempts",
+            {"cycle_number": f"eq.{snapshot.cycle_number}", "outcome": "eq.HELD",
+             "released_at": "is.null", "select": "ayah_keys"},
+            order="run_id.asc,attempt.asc",
+        )
+        held: set[str] = set()
+        for attempt in attempts:
+            keys = attempt.get("ayah_keys")
+            if (not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys)
+                    or len(set(keys)) != len(keys) or held.intersection(keys)):
+                raise FreshCycleError("OWNER_V1_HOLDS_INVALID")
+            held.update(keys)
+        return replace(snapshot, held_keys=frozenset(held))
+
+    def hold_owner_candidate(
+        self, *, run_id: str, cycle_number: int, attempt: int, keys: tuple[str, ...],
+        reason: str, duration_ms: int, review_sha256: str | None, layout: Mapping[str, Any] | None,
+    ) -> None:
+        result = self._rpc("calm_reels_v1_hold_candidate", {
+            "p_run_id": run_id, "p_cycle": cycle_number, "p_attempt": attempt,
+            "p_keys": list(keys), "p_reason": reason, "p_duration_ms": duration_ms,
+            "p_review_sha256": review_sha256, "p_layout": layout,
+        })
+        expected = {"state": "HELD", "run_id": run_id, "cycle": cycle_number,
+                    "attempt": attempt, "keys": list(keys)}
+        if (result != expected or type(result["cycle"]) is not int or type(result["attempt"]) is not int):
+            raise SupabaseStateError("OWNER_V1_HOLD_UNCONFIRMED")
 
     def load_calm_reels_v1_reviewed_passages(self) -> tuple[tuple[str, ...], ...]:
         """Read approved whole-passage boundaries; never mutate review records.
@@ -713,13 +741,13 @@ class SupabaseStateStore:
         rows = self._request("GET", "run_records", params=params)
         return run_record_from_dict(dict(rows[0]["value"])) if rows else None
 
-    def save_run(self, record: RunRecord) -> None:
+    def save_run(self, record: RunRecord, *, insert_only: bool = False) -> None:
         slot_id = (
             record.schedule_slot_id
             if (record.run_kind != "test" and record.slot != "test")
             else None
         )
-        self._request(
+        result = self._request(
             "POST",
             "run_records",
             payload={
@@ -733,11 +761,13 @@ class SupabaseStateStore:
                 "media_key": record.media_key,
                 "value": asdict(record),
             },
-            prefer="resolution=merge-duplicates,return=minimal",
+            prefer="return=minimal" if insert_only else "resolution=merge-duplicates,return=minimal",
         )
+        if isinstance(result, Mapping) and result.get("_conflict"):
+            raise SupabaseStateError("RUN_RECORD_CONFLICT")
 
     def start_run_record(self, record: RunRecord) -> None:
-        self.save_run(record)
+        self.save_run(record, insert_only=True)
 
     def complete_run_record(self, record: RunRecord) -> None:
         self.save_run(record)

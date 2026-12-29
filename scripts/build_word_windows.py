@@ -81,6 +81,36 @@ def boundary(left, right):
     return left[2], right[1]
 
 
+# First consonant of the next verse from an independent Quran Wav2Vec2
+# greedy decode (q4 SHA-256 9b17e04fdc2aef54720e62216a7c7ae7f55d27911ee7cd55253baa231845a587,
+# 16 kHz, 20 ms frames, 4 s margins on the original 8:53 and 10:109 windows).
+# Only these transitions were reviewed. Never infer a new word score from energy.
+REVIEWED_ONSETS = {"8:53": 927380, "8:54": 951860, "10:109": 2162360}
+
+
+def reviewed_onset(last, first, onset, samples):
+    """Check a shared boundary against a quiet interval and a strong next word."""
+    edge = last[2]
+    if (first[0] != 1 or first[3] < MIN_CONFIDENCE or not last[1] < edge == first[1] < first[2]
+            or not edge <= onset <= edge + 40 or len(samples) != 4480):
+        return False
+    # In 20 ms frames, require low energy from -160 to +20 ms (<= -27 dBFS)
+    # and a sustained rise of at least 10 dB to -22 dBFS or more from +60 to +120 ms.
+    power = [sum(x*x for x in samples[i:i+320]) / 320 for i in range(0, 4480, 320)]
+    floor = max(power[:9])
+    return floor <= 32768**2 * 10**(-2.7) and min(power[11:]) >= max(32768**2 * 10**(-2.2), floor * 10)
+
+
+def onset_samples(path, digest, edge):
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError(f"Wrong recording for {path.name}")
+    pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
+                                   "-map", "0:a:0", "-ar", "16000", "-ac", "1",
+                                   "-ss", f"{edge-160}ms", "-t", "280ms", "-f", "s16le", "-"])
+    return struct.unpack(f"<{len(pcm)//2}h", pcm)
+
+
 def recording_end(last_word, decoded_ms):
     # The model places its last boundary on a 40 ms grid. A file may actually
     # end up to half a frame earlier. Never clip recorded speech or add padding.
@@ -159,6 +189,12 @@ def corrections(root, audio_dir):
                 if last[2] <= old_end <= old_start <= first[1]:
                     continue
                 pair = boundary(last, first)
+                if right_key in REVIEWED_ONSETS:
+                    samples = onset_samples(audio_dir / f"{surah:03}.mp3",
+                                            records[key]["audio_sha256"], last[2])
+                    if not reviewed_onset(last, first, REVIEWED_ONSETS[right_key], samples):
+                        raise ValueError(f"Unverified recording transition at {right_key}")
+                    pair = last[2], first[1]
                 if (pair is None or f"{surah}:{left}" in FIXED or f"{surah}:{right}" in FIXED
                         or last[0] != max(e[0] for e in rows[str(left)])):
                     break

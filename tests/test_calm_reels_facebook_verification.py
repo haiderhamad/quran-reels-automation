@@ -110,6 +110,22 @@ class FacebookDeliveryVerificationTests(TestCase):
         self.buffer.graphql.assert_not_called()
         self.store.save_run.assert_not_called()
 
+    def test_repair_saved_success_requires_matching_evidence_and_never_resends(self):
+        self.record, _ = self.confirm()
+        self.store.get_run.return_value = self.record
+        self.store.reset_mock()
+        repaired, _ = self.confirm()
+        self.assertEqual(repaired, self.record)
+        self.store.save_run.assert_not_called()
+        self.store.record_calm_reels_v1_verified_facebook_post.assert_called_once()
+        self.buffer.create_reel.assert_not_called()
+        self.store.reset_mock()
+        self.record = replace(self.record, facebook_media_id='99999999')
+        self.store.get_run.return_value = self.record
+        with self.assertRaises(FacebookVerificationError):
+            self.confirm()
+        self.store.record_calm_reels_v1_verified_facebook_post.assert_not_called()
+
     def test_exact_receipt_uses_buffer_and_preserves_instagram_state(self):
         updated, _ = self.confirm()
         candidate = self.source_gate.call_args.args[0]

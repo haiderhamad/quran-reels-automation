@@ -29,6 +29,14 @@ class VerseSelectionError(ValueError):
     """Raised when verse selection cannot proceed safely."""
 
 
+class OwnerDurationError(VerseSelectionError):
+    """Only raised after verifying each source and authentic timing in the unit."""
+
+    def __init__(self, reason: str, duration: float):
+        super().__init__(reason)
+        self.duration_ms = round(duration * 1000)
+
+
 @dataclass(frozen=True)
 class AyahTiming:
     """One complete ayah with authentic recitation boundaries in seconds."""
@@ -361,7 +369,7 @@ def _select_exact_owner_reviewed_passage(
         selected.append(member)
     span = selected[-1].end_time - selected[0].start_time
     if not duration_config.minimum_duration <= span <= duration_config.maximum_duration:
-        raise VerseSelectionError("OWNER_V1_EXACT_DURATION_OUT_OF_RANGE")
+        raise OwnerDurationError("OWNER_V1_EXACT_DURATION_OUT_OF_RANGE", span)
     return VerseCandidate(tuple(selected), span, span)
 
 
@@ -431,7 +439,7 @@ def select_owner_v1_ayah_candidate(
         window = long_owner_window(ayah_key, duration_config.maximum_duration) if allow_long_catalog_ayah else None
         if (window is None or record.start_time != window["clip_start_ms"] / 1000
                 or record.end_time != window["end_ms"] / 1000):
-            raise VerseSelectionError("OWNER_V1_EXACT_DURATION_OUT_OF_RANGE")
+            raise OwnerDurationError("OWNER_V1_EXACT_DURATION_OUT_OF_RANGE", duration)
     if limits.maximum_ayahs is not None and limits.maximum_ayahs < 1:
         raise VerseSelectionError("OWNER_V1_TEXT_LIMIT_EXCEEDED")
     if pending_successor is not None and pending_successor != f'{record.surah}:{record.ayah + 1}':
@@ -459,7 +467,7 @@ def select_owner_v1_ayah_candidate(
         if (ayah_key != "1:1"
                 or record.start_time != 0.300
                 or record.end_time != 3.240):
-            raise VerseSelectionError("OWNER_V1_EXACT_DURATION_BELOW_MINIMUM")
+            raise OwnerDurationError("OWNER_V1_EXACT_DURATION_BELOW_MINIMUM", duration)
     return VerseCandidate((record,), duration, duration)
 
 

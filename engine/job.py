@@ -347,6 +347,72 @@ def _build_owner_v1_generation_request(
     )
 
 
+def _hold_candidate_failure(
+    result: RunResult, current: RunRequest, run_id: str, attempt: int,
+    store: Any, request: JobRequest, config: StoredConfig,
+) -> RunRequest | None:
+    """Hold only an isolated, measured refusal before media acquisition or dispatch."""
+    reason = result.provenance.get("owner_hold_reason")
+    if result.success or result.output_path or reason not in (
+        "OWNER_V1_EXACT_DURATION_OUT_OF_RANGE", "OWNER_V1_EXACT_DURATION_BELOW_MINIMUM",
+        "OWNER_V1_MEASURED_LAYOUT_OVERFLOW", "OWNER_V1_WORD_TIMING_REFUSED",
+    ):
+        return None
+    duration = result.provenance.get("owner_duration_ms")
+    if type(duration) is not int or duration < 1:
+        return None
+    keys = current.owner_reviewed_ayah_keys or (current.owner_ayah_key,)
+    in_range = config.min_duration_seconds * 1000 <= duration <= config.max_duration_seconds * 1000
+    layout = None
+    if reason in ("OWNER_V1_MEASURED_LAYOUT_OVERFLOW", "OWNER_V1_WORD_TIMING_REFUSED"):
+        layout = result.provenance.get("owner_layout")
+        if (not in_range and current.long_catalog_ayah_enabled and result.first_ayah == result.last_ayah):
+            from engine.verses import long_owner_window
+            window = long_owner_window(current.owner_ayah_key, config.max_duration_seconds)
+            if (window is not None and duration == window["end_ms"] - window["clip_start_ms"]
+                    and isinstance(layout, Mapping)):
+                layout = {**layout, "long_owner_window": window}
+                in_range = True
+        if (not in_range or not isinstance(layout, Mapping)
+                or type(result.first_ayah) is not int or type(result.last_ayah) is not int
+                or result.last_ayah - result.first_ayah not in (0, 1, len(keys) - 1)):
+            return None
+        rendered = tuple(f"{result.surah_number}:{i}" for i in range(result.first_ayah, result.last_ayah + 1))
+        if (rendered != keys and (current.owner_reviewed_ayah_keys
+                or rendered != (current.owner_ayah_key, current.owner_pending_successor))):
+            return None
+        keys = rendered
+        if layout.get("verse_key") not in keys:
+            return None
+        if reason == "OWNER_V1_WORD_TIMING_REFUSED":
+            from engine.catalog_sync import TIMING_HASH
+            if layout.get("bundle") != TIMING_HASH or layout.get("issue") not in ("window", "weak", "boundary"):
+                return None
+    elif in_range:
+        return None
+    approval = current.owner_reviewed_approval
+    store.hold_owner_candidate(
+        run_id=run_id, cycle_number=current.owner_cycle_number, attempt=attempt, keys=keys,
+        reason=reason, duration_ms=duration,
+        review_sha256=approval.sha256 if approval else None, layout=layout,
+    )
+    if attempt != 1:
+        return None
+    decision = preview_next_owner_ayah_from_store(store)
+    if decision.state == "HELD_FOR_REVIEW":
+        return None
+    if (decision.cycle_number != current.owner_cycle_number or decision.next_ayah_key in keys
+            or decision.pending_successor in keys or set(keys).intersection(decision.reviewed_ayah_keys)):
+        raise JobError("OWNER_V1_FALLBACK_SELECTION_CHANGED")
+    alternate = _build_owner_v1_generation_request(request, config, decision)
+    return replace(current, owner_ayah_key=alternate.owner_ayah_key,
+                   owner_pending_successor=alternate.owner_pending_successor,
+                   owner_reviewed_ayah_keys=alternate.owner_reviewed_ayah_keys,
+                   owner_reviewed_registry=alternate.owner_reviewed_registry,
+                   owner_reviewed_approval=alternate.owner_reviewed_approval,
+                   verse_limits=alternate.verse_limits)
+
+
 def run_job(
     request: JobRequest,
     env: Optional[Mapping[str, str]] = None,
@@ -474,6 +540,28 @@ def run_job(
 
     berlin_date = get_berlin_date(stored_config.timezone, now=now)
     run_id = request.requested_run_id or generate_run_id(request.slot, berlin_date)
+    if owner_v1_publish and request.run_kind == "scheduled":
+        # A heartbeat near midnight can start its worker on the next local day.
+        match = re.fullmatch(r"scheduled_([0-9]{8})_" + re.escape(request.slot), run_id)
+        try:
+            if not match:
+                raise ValueError()
+            slot_day = datetime.datetime.strptime(match[1], "%Y%m%d").date()
+            if (datetime.date.fromisoformat(berlin_date) - slot_day).days not in (0, 1):
+                raise ValueError()
+            berlin_date = slot_day.isoformat()
+            claim = state_store.get_scheduler_claim(berlin_date, request.slot)
+            if (not isinstance(claim, Mapping) or claim.get("berlin_date") != berlin_date
+                    or claim.get("slot_id") != request.slot or claim.get("run_id") != run_id
+                    or claim.get("status") not in ("CLAIMED", "DISPATCHED")):
+                raise ValueError()
+            claimed = datetime.datetime.fromisoformat(claim["value"]["claimed_at"].replace("Z", "+00:00"))
+            clock = now or datetime.datetime.now(datetime.timezone.utc)
+            if not 0 <= (clock - claimed).total_seconds() <= 45 * 60:
+                raise ValueError()
+        except Exception:
+            return JobResult(status="FAILED", slot=request.slot, date=berlin_date, run_id=run_id,
+                             publishing_blocked=True, failure_reason="OWNER_V1_SLOT_ID_INVALID")
 
     if request.run_kind in ("scheduled", "manual_production") and v1_mode == "preview":
         # Read the owner's frozen source-locked active ayah list and fresh
@@ -491,9 +579,10 @@ def run_job(
                 # than the legacy random/authorized-passage selector. No
                 # generator or external publisher is invoked in preview mode.
                 _build_owner_v1_generation_request(request, stored_config, preview)
-            elif preview.state != "COMPLETE_PENDING_VERIFIED_ROLLOVER" or preview.next_ayah_key is not None:
+            elif (preview.state not in ("COMPLETE_PENDING_VERIFIED_ROLLOVER", "HELD_FOR_REVIEW")
+                  or preview.next_ayah_key is not None):
                 raise JobError("OWNER_V1_PREVIEW_STATE_INVALID")
-        except (JobError, GenerationError, ValueError, TypeError, AttributeError):
+        except Exception:
             return JobResult(
                 status="FAILED", slot=request.slot, date=berlin_date, run_id=run_id,
                 publishing_blocked=True, failure_reason="CALM_V1_PREVIEW_UNAVAILABLE",
@@ -522,7 +611,7 @@ def run_job(
             owner_v1_request = _build_owner_v1_generation_request(
                 request, stored_config, owner_decision,
             )
-        except (JobError, GenerationError, ValueError, TypeError, AttributeError):
+        except Exception:
             return JobResult(
                 status="FAILED", slot=request.slot, date=berlin_date, run_id=run_id,
                 publishing_blocked=True, failure_reason="OWNER_V1_NEXT_AYAH_UNAVAILABLE",
@@ -617,7 +706,7 @@ def run_job(
             if prior_id is not None:
                 prior = state_store.get_run(prior_id)
                 if (not isinstance(prior, RunRecord) or prior.run_id != prior_id
-                    or prior.facebook_status != "ACCEPTED" or not prior.buffer_post_id
+                    or prior.facebook_status not in ("ACCEPTED", "SUCCESS") or not prior.buffer_post_id
                     or prior.instagram_status != "ACCEPTED" or not prior.instagram_media_id
                     or not prior.public_media_delivery_id):
                     raise JobError("OWNER_V1_PARTIAL_OR_UNCERTAIN_DISPATCH")
@@ -959,11 +1048,23 @@ def run_job(
                     except Exception as tel_err:
                         LOGGER.warning("[TELEMETRY] render_safety_failure_record_failed error=%s", tel_err)
 
-                gen_res = gen_fn(
-                    run_req,
-                    mark_pool_stale_fn=mark_pool_stale,
-                    record_render_safety_failure_fn=record_render_safety_failure,
-                )
+                for attempt in (1, 2):
+                    gen_res = gen_fn(
+                        run_req,
+                        mark_pool_stale_fn=mark_pool_stale,
+                        record_render_safety_failure_fn=record_render_safety_failure,
+                    )
+                    if not owner_v1_publish or request.run_kind != "scheduled":
+                        break
+                    try:
+                        alternate = _hold_candidate_failure(
+                            gen_res, run_req, run_id, attempt, state_store, request, stored_config,
+                        )
+                    except Exception as error:
+                        raise JobError("OWNER_V1_HOLD_OR_SELECTION_UNCONFIRMED") from error
+                    if alternate is None:
+                        break
+                    run_req = owner_v1_request = alternate
             else:
                 gen_res = gen_fn(run_req)
         except Exception as gen_err:

@@ -105,3 +105,30 @@ class WordWindowTests(unittest.TestCase):
         for a, b in (([1, 80, 820, .9], [1, 320, 820, .9]),
                      ([1, 200, 700, .9], [1, 200, 940, .9])):
             self.assertEqual(corroborated_edge(rows, None, [[a], [b]], 0), rows[0])
+
+    def test_reviewed_onsets_keep_weak_scores_and_exact_neighbors(self):
+        from scripts.build_word_windows import reviewed_onset
+        left = [18, 950760, 951840, .363]
+        right = [1, 951840, 952560, .62]
+        quiet_then_voice = [500] * 2880 + [4200] * 1600
+        self.assertTrue(reviewed_onset(left, right, 951860, quiet_then_voice))
+        self.assertIsNone(boundary(left, right))
+        for bad in ([1, 951839, 952560, .62], [1, 951840, 952560, .45],
+                    [2, 951840, 952560, .62]):
+            self.assertFalse(reviewed_onset(left, bad, 951860, quiet_then_voice))
+        for onset in (951820, 951900):
+            self.assertFalse(reviewed_onset(left, right, onset, quiet_then_voice))
+        for bad in ([500] * 4480, [4200] * 4480, quiet_then_voice[:-1],
+                    [500] * 2560 + [4200] * 1920):
+            self.assertFalse(reviewed_onset(left, right, 951860, bad))
+
+    def test_independent_recording_windows(self):
+        for key, expected in (("8:53", (927360, 951840)), ("10:109", (2162320, 2177960))):
+            records = json.loads((Path(__file__).parents[1] / "engine/word_catalog.json").read_bytes())
+            source = word_windows.adjust_record(key, records[key])["source"]
+            self.assertEqual((source["start"], source["end"]), expected)
+            self.assertEqual(records[key]["events"][0][1], expected[0])
+            self.assertEqual(records[key]["events"][-1][2], expected[1])
+        self.assertEqual(word_windows._windows()["8:52"][3], 927360)
+        self.assertEqual(word_windows._windows()["8:54"][2], 951840)
+        self.assertEqual(word_windows._windows()["10:108"][3], 2162320)
