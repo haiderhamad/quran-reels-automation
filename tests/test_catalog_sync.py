@@ -220,7 +220,7 @@ class CatalogSyncTests(unittest.TestCase):
                             if original[1] in highlighted:
                                 self.assertGreaterEqual(row[3], ws.MIN_CONFIDENCE, key)
                 outcomes["pass"] += 1
-        self.assertEqual(outcomes, {"pass": 2140, "window": 53, "weak": 8, "boundary": 7})
+        self.assertEqual(outcomes, {"pass": 2138, "window": 53, "weak": 10, "boundary": 7})
 
     def test_reviewed_repetition_restores_both_readings_and_preserves_window(self):
         from engine import word_sync as ws
@@ -233,11 +233,13 @@ class CatalogSyncTests(unittest.TestCase):
         self.assertEqual(rows[-1], record["events"][-1])
         self.assertEqual(len(retry), len(rows))
         import copy
-        for change in ("majority", "order", "drift", "edge"):
+        for change in ("majority", "order", "drift", "edge", "outside"):
             bad = copy.deepcopy(evidence)
             first, second = bad["contexts"].values()
             if change == "majority":
                 bad["matching"] = bad["attempts"] // 2
+            elif change == "outside":
+                second[0][1] += 200
             elif change == "order":
                 second[9][0] = 8
             elif change == "drift":

@@ -208,7 +208,12 @@ def reviewed_repeat(original, proof):
         patch.append([*a[:3], min(a[3], b[3])])
     patch[0][1], patch[-1][2] = start_ms, end_ms
     retry = [[*b[:3], min(a[3], b[3])] for a, b in zip(first, second, strict=True)]
-    return original[:left] + patch + original[right:], retry
+    corrected = original[:left] + patch + original[right:]
+    for row, a, b in zip(corrected, first, second, strict=True):
+        onsets = (row[1], a[1], b[1])
+        if max(onsets) - min(onsets) > 160:
+            raise SyncError("Unstable onset outside reviewed phrase")
+    return corrected, retry
 
 
 def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
