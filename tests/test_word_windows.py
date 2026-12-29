@@ -58,10 +58,18 @@ class WordWindowTests(unittest.TestCase):
                 if adjusted["source"][edge] != row["source"][edge]:
                     actual = adjusted["source"][edge]
                     expected = row["events"][index][1 if index == 0 else 2]
-                    from scripts.build_word_windows import PAUSE_ONSETS
+                    from scripts.build_word_windows import PAUSE_ONSETS, REVIEWED_TRANSITIONS
                     surah, number = map(int, key.split(":"))
                     following = f"{surah}:{number + (index == -1)}"
-                    if following in PAUSE_ONSETS:
+                    if following in REVIEWED_TRANSITIONS:
+                        label, onsets, split = REVIEWED_TRANSITIONS[following]
+                        before = f"{surah}:{int(following.split(':')[1]) - 1}"
+                        self.assertEqual(expected, label)
+                        self.assertEqual(actual, split)
+                        self.assertEqual(actual, word_windows._windows()[following][2])
+                        self.assertEqual(actual, word_windows._windows()[before][3])
+                        self.assertTrue(60 <= min(onsets)-split <= 160)
+                    elif following in PAUSE_ONSETS:
                         before = f"{surah}:{int(following.split(':')[1]) - 1}"
                         self.assertEqual(actual, word_windows._windows()[following][2])
                         self.assertEqual(actual, word_windows._windows()[before][3])
@@ -164,3 +172,12 @@ class WordWindowTests(unittest.TestCase):
             original = word_windows._windows()[key]
             self.assertEqual(original[3], end)
             self.assertGreater(end, original[1])
+
+    def test_displaced_label_requires_the_reviewed_pause_and_speech(self):
+        from scripts.build_word_windows import reviewed_transition
+        args = ([1, 387600, 389120, .88], [7, 387080, 387600, .8],
+                387600, (388400, 388400), 388260)
+        self.assertEqual(reviewed_transition(*args, [500]*3200 + [5000]*1920), 388260)
+        for pcm in ([500]*5120, [5000]*5120, [500]*5119):
+            with self.assertRaises(ValueError):
+                reviewed_transition(*args, pcm)

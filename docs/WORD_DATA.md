@@ -40,7 +40,7 @@ Hosted tests replay 2,208 clocks with synthetic tokens and check the separate 2:
 
 ## Repeated phrases
 
-`word_repetitions.json` pins two alignment contexts for each of four listened-to passages. The order must have a strict majority. Only the reviewed interior span changes. The repeat must contain the same consecutive word positions twice. Both contexts must meet the existing edges within 40 ms and agree on every internal boundary within 160 ms. All word onsets must agree within 160 ms across the corrected clock and both probes. The outer timestamps stay fixed. Low confidence within the repeated span mutes the page or refuses an uncertain turn. The original bundle is retained for comparison. The additional edge checks also require the two supporting probes to agree with one another.
+`word_repetitions.json` pins two alignment contexts for each of nine reviewed passages. The order must have a strict majority. Interior changes are restricted to reviewed spans. The repeat must contain the same consecutive word positions twice. Both contexts must meet the existing edges within 40 ms and agree on every internal boundary within 160 ms. All word onsets must agree within 160 ms across the corrected clock and both probes. The outer timestamps stay fixed. Low confidence within the repeated span mutes the page or refuses an uncertain turn. The original bundle is retained for comparison. The additional edge checks also require the two supporting probes to agree with one another.
 
 ## Independent CTC evidence
 
@@ -50,6 +50,12 @@ Offline review used [Quran recitation Wav2Vec2 ONNX](https://huggingface.co/most
 
 ## Reviewed pauses and repeated openings
 
-The offline builder checks 25 named transitions on the original recordings. Two Wav2Vec2 contexts must agree within 40 ms of each other and the following word. The builder checks 120 ms of low energy at or below -26 dBFS and a sustained rise of at least 9 dB near the onset. It moves both sides to one shared point in that pause. This can resolve overlapping model labels without discarding any intervening audio. It does not authorize splitting other overlaps. Opening metadata restores 20 ms at 64:1 and 100:1. The final 17:111 window runs to the verified recording end.
+The offline builder checks 33 standard transitions and five displaced transitions on the original recordings. Two Wav2Vec2 contexts must agree within 40 ms of each other and the following word. The builder checks 120 ms of low energy at or below -26 dBFS and a sustained rise of at least 9 dB near the onset. It moves both sides to one shared point in that pause. This can resolve overlapping model labels without discarding any intervening audio. It does not authorize splitting other overlaps. Opening metadata restores 20 ms at 64:1 and 100:1. The final 17:111 window runs to the verified recording end.
 
 For 50:28, 26 of 44 alignment attempts support the repeated opening. For 27:26, all 28 support it. Two stored contexts per verse corroborate the original event sequence. The first four positions of 50:28 and the first five of 27:26 each occur twice. The original order dispute at 3:18 remains blocked because another repetition was not captured.
+
+## Multiple repetitions and misplaced edges
+
+For 9:129, 32 of 60 contexts recovered both repeats (positions 3–5 and 10–11). The worker validates the complete sequence, including the words between repeats. Reviewed opening repairs require two independent-model onset estimates and two corroborating alignments. The original first interval must begin before the corrected recording window. For 10:22 the following onset at 539680 ms replaces a late visual label. The source audio still ends at 539400 ms after the final spoken word.
+
+For five separately reviewed transitions, verify both the frozen shared label and a quiet 120 ms interval before the next independently detected onset. Replay both neighboring windows together. For 27:18 the window now includes the opening, but timing remains refused because the original sequence misses a third reading of positions 7–8. Successful encoding alone cannot validate spoken order.

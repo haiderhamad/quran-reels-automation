@@ -177,6 +177,44 @@ def _page_starts(count, record):
     return starts
 
 
+def reviewed_opening(record, proof):
+    """Repair a misplaced opening before replaying the complete order checks."""
+    events = record["events"]
+    _check_rows(events)
+    first, second = proof["opening"]
+    contexts = proof["contexts"]
+    pos, old, end, _ = events[0]
+    start = record["source"]["start"]
+    if not (pos == 1 and old < start <= min(first, second) and max(first, second) < end
+            and abs(first-second) <= 40 and len(contexts) == 2):
+        raise SyncError("Unverified opening")
+    scores = []
+    for rows in contexts.values():
+        _check_rows(rows)
+        index, left, right, score = rows[0]
+        if (index != 1 or max(abs(left-t) for t in (first, second)) > 40
+                or abs(right-end) > 40 or score < .8):
+            raise SyncError("Opening context disagreement")
+        scores.append(score)
+    return [[1, first, end, min(scores)], *events[1:]]
+
+
+def reviewed_closing(record, proof):
+    """Confirm a following-verse onset without changing the source audio cut."""
+    events = record["events"]
+    _check_rows(events)
+    last, left, right, score = events[-1]
+    end = record["source"]["end"]
+    a, b = proof["closing"]
+    _check_rows([a])
+    _check_rows([b])
+    if (right <= end + 500 or abs(a[1]-b[1]) > 40 or abs(a[2]-b[2]) > 40
+            or any(row[0] != last or abs(row[1]-left) > 40 or not end <= row[2] <= end+500
+                   or row[3] < .8 for row in (a, b))):
+        raise SyncError("Unverified closing")
+    return [*events[:-1], [last, left, a[2], min(score, a[3], b[3])]]
+
+
 def reviewed_repeat(original, proof):
     """Replace only the reviewed interior span, preserving both outer clock edges."""
     _check_rows(original)
@@ -186,15 +224,24 @@ def reviewed_repeat(original, proof):
     first, second = contexts.values()
     _check_rows(first)
     _check_rows(second)
-    lo, hi = proof["span"]
     positions = [row[0] for row in original]
-    if lo <= 1 or lo > hi or lo not in positions or hi + 1 not in positions:
+    spans = proof.get("spans") or [proof["span"]]
+    lo, hi = spans[0][0], spans[-1][1]
+    if lo <= 1 or lo not in positions or hi + 1 not in positions:
         raise SyncError("Invalid repeat span")
     left = positions.index(lo) - proof["lead"]
     right = positions.index(hi + 1)
     if proof["lead"] not in (0, 1) or not 0 < left < right:
         raise SyncError("Invalid repeat anchor")
-    expected = positions[:positions.index(lo)] + list(range(lo, hi + 1)) * 2 + positions[right:]
+    middle = []
+    cursor = lo
+    for start, end in spans:
+        if not cursor <= start <= end <= hi:
+            raise SyncError("Overlapping repeat spans")
+        middle.extend(range(cursor, start))
+        middle.extend(list(range(start, end + 1)) * 2)
+        cursor = end + 1
+    expected = positions[:positions.index(lo)] + middle + positions[right:]
     stop = len(expected) - (len(original) - right)
     start_ms, end_ms = original[left][1], original[right-1][2]
     for rows in (first, second):
@@ -226,6 +273,11 @@ def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
     digest = record.get("audio_sha256")
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise SyncError("Missing recording digest")
+    proof = record.get("repetition") or record.get("confirmation") or {}
+    if "opening" in proof:
+        record = dict(record, events=reviewed_opening(record, proof))
+    if "closing" in proof:
+        record = dict(record, events=reviewed_closing(record, proof))
     if "repetition" in record:
         events, retry = reviewed_repeat(record["events"], record["repetition"])
         record = dict(record, events=events, retry=retry, order_conflict=False, adaptive_pages=True)

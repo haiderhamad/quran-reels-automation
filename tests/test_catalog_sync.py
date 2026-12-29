@@ -233,9 +233,12 @@ class CatalogSyncTests(unittest.TestCase):
             try:
                 cues = ws.catalog_timeline(ayah, fixture)
             except ws.TimingRefusal as exc:
+                if key == "27:18":
+                    self.assertEqual(exc.issue, "boundary")
                 self.assertNotIn("confirmation", item, key)
                 outcomes[exc.issue] += 1
             else:
+                self.assertNotEqual(key, "27:18")
                 self.assertTrue(all(a.end == b.start for a, b in zip(cues, cues[1:])), key)
                 self.assertEqual(cues[-1].end, ayah.end_ms, key)
                 if "confirmation" in item:
@@ -245,7 +248,55 @@ class CatalogSyncTests(unittest.TestCase):
                             if original[1] in highlighted:
                                 self.assertGreaterEqual(row[3], ws.MIN_CONFIDENCE, key)
                 outcomes["pass"] += 1
-        self.assertEqual(outcomes, {"pass": 2191, "window": 7, "weak": 9, "boundary": 1})
+        self.assertEqual(outcomes, {"pass": 2199, "window": 3, "weak": 4, "boundary": 2})
+
+    def test_closing_recheck_keeps_audio_and_all_prior_events(self):
+        from engine import word_sync as ws
+        record = catalog_sync.record("10:22")
+        proof = record["repetition"]
+        events = ws.reviewed_closing(record, proof)
+        self.assertEqual(record["source"]["end"], 539400)
+        self.assertEqual(events[-1][2], 539680)
+        self.assertEqual(events[:-1], record["events"][:-1])
+        for bad in ([41, 537720, 539900, .99], [41, 537720, 539680, .5],
+                    [41, 537720, 539350, .99], [40, 537720, 539680, .99]):
+            with self.assertRaises(ws.SyncError):
+                ws.reviewed_closing(record, dict(proof, closing=[proof["closing"][0], bad]))
+
+    def test_incomplete_ant_repetition_stays_on_hold(self):
+        record = catalog_sync.record("27:18")
+        self.assertNotIn("confirmation", record)
+        self.assertLess(record["events"][0][3], catalog_sync.word_sync.MIN_CONFIDENCE)
+
+    def test_two_repeated_phrases_need_both_copies_and_stable_edges(self):
+        import copy
+        from engine import word_sync as ws
+        record = catalog_sync.record("9:129")
+        proof = record["repetition"]
+        events, _ = ws.reviewed_repeat(record["events"], proof)
+        self.assertEqual([x[0] for x in events], [1, 2] + [3, 4, 5]*2 + [6, 7, 8, 9]
+                         + [10, 11]*2 + [12, 13, 14, 15])
+        self.assertEqual(events[0], record["events"][0])
+        self.assertEqual(events[-1], record["events"][-1])
+        for bad in ([[3, 5], [5, 11]], [[3, 5]], [[3, 5], [10, 12]]):
+            with self.assertRaises(ws.SyncError):
+                ws.reviewed_repeat(record["events"], dict(proof, spans=bad))
+        broken = copy.deepcopy(proof)
+        next(iter(broken["contexts"].values()))[5][0] = 4
+        with self.assertRaises(ws.SyncError):
+            ws.reviewed_repeat(record["events"], broken)
+
+    def test_reviewed_opening_needs_two_agreeing_acoustic_contexts(self):
+        from engine import word_sync as ws
+        record = catalog_sync.record("59:10")
+        proof = record["confirmation"]
+        events = ws.reviewed_opening(record, proof)
+        self.assertEqual(events[0][1], 241540)
+        self.assertEqual(events[1:], record["events"][1:])
+        self.assertEqual(events[0][2], record["events"][0][2])
+        for wrong in ([241540, 241700], [241640, 241640], [240840, 240840]):
+            with self.assertRaises(ws.SyncError):
+                ws.reviewed_opening(record, dict(proof, opening=wrong))
 
     def test_repeated_openings_retain_both_readings(self):
         for key, width, attempts, matching in (("50:28", 4, 44, 26), ("27:26", 5, 28, 28)):

@@ -114,6 +114,10 @@ def onset_samples(path, digest, edge, duration=280):
 # Reviewed first words of the following verse. Two independent-model
 # contexts in milliseconds, keyed by the verse that follows the pause.
 PAUSE_ONSETS = {
+    "4:134": (3417640, 3417640), "4:149": (3767400, 3767400),
+    "4:150": (3785840, 3785840), "20:108": (1063400, 1063400),
+    "20:109": (1088180, 1088180), "27:18": (230900, 230900),
+    "27:19": (266620, 266620), "33:22": (406560, 406560),
     "2:164": (3495220, 3495220),
     "4:18": (538140, 538140), "4:33": (979360, 979360),
     "4:106": (2836900, 2836900), "4:107": (2843560, 2843560),
@@ -147,7 +151,47 @@ def pause_boundary(edge, last_end, onsets, samples):
     raise ValueError(f"No verified pause before onset at {edge}")
 
 
+# Two greedy contexts [-3900, +6000] and [-5300, +4200] ms around
+# the original shared label. Three labels lie inside speech.
+REVIEWED_TRANSITIONS = {
+    # original shared label, paired onsets, midpoint of 120 ms pause
+    "3:102": (2175600, (2176320, 2176300), 2176160),
+    "3:103": (2194600, (2194600, 2194600), 2194500),
+    "4:135": (3432080, (3431800, 3431800), 3431660),
+    "9:129": (3095760, (3095760, 3095760), 3095700),
+    "33:21": (387600, (388400, 388400), 388260),
+}
+
+
+def reviewed_transition(first, last, label, onsets, split, samples):
+    if (len(samples) != 5120 or len(onsets) != 2 or max(onsets) - min(onsets) > 40
+            or first[0] != 1 or last[2] != label or first[1] != label
+            or not last[1] < split < min(onsets) <= max(onsets) < first[2]
+            or not 60 <= min(onsets) - split <= 160):
+        raise ValueError("Unexpected shared transition")
+    # Require six quiet 20 ms frames around the split and a sustained
+    # 40 ms rise during the 100 ms following the earlier decoded onset.
+    power = [sum(x*x for x in samples[i:i+320]) / 320 for i in range(0, 5120, 320)]
+    floor = max(power[:6])
+    start = (min(onsets) - split + 60) // 20
+    rise = max(min(power[i:i+2]) for i in range(start, start+4))
+    if floor > 32768**2 * 10**(-2.6) or rise < max(32768**2 * 10**(-2.2), floor * 7.94):
+        raise ValueError("Missing quiet transition")
+    return split
+
+
 def apply_pauses(surah, rows, adjusted, records, audio_dir, opening):
+    for key, (label, onsets, split) in REVIEWED_TRANSITIONS.items():
+        chapter, n = map(int, key.split(":"))
+        if chapter != surah:
+            continue
+        prior = f"{surah}:{n-1}"
+        first, last = rows[str(n)][0], rows[str(n-1)][-1]
+        if last[0] != max(r[0] for r in rows[str(n-1)]) or {key, prior} & FIXED:
+            raise ValueError(f"Unexpected adjacent words at {key}")
+        digest = (records.get(key) or records[prior])["audio_sha256"]
+        pcm = onset_samples(audio_dir / f"{surah:03}.mp3", digest, split + 100, 320)
+        adjusted[n-1][1] = adjusted[n][0] = reviewed_transition(first, last, label, onsets, split, pcm)
     for key, onsets in PAUSE_ONSETS.items():
         chapter, n = map(int, key.split(":"))
         if chapter != surah:
