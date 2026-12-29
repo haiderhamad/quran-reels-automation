@@ -4,16 +4,20 @@ import hashlib
 import json
 from pathlib import Path
 
-from engine import word_sync
+from engine import word_sync, word_windows
 
 SOURCE_HASH = "31816391b193aa256c0a44ca142c90a286994f14e90d4d558b95948407601d72"
 RECHECK_HASH = "c725b8abb4620b64be7e1e6120dae3e30d7fa933f0c7f1721de478947671b8b3"
-TIMING_HASH = hashlib.sha256((SOURCE_HASH + RECHECK_HASH).encode("ascii")).hexdigest()
+EXTRA_HASH = "e2cba8144cce33558f610147d33dcf82819929c7ae88c20ae942211499e53ed0"
+MEANING_HASH = "6e04305793fffc26be103d0c33af96946f25be35bc77a977f0ed993c98085177"
+TIMING_HASH = hashlib.sha256("".join((
+    SOURCE_HASH, RECHECK_HASH, EXTRA_HASH, word_windows.WINDOW_HASH, MEANING_HASH,
+)).encode("ascii")).hexdigest()
 TEXT_HASH = "02e55124c356c42344c4d39f477677ac3027308ecc4fb2cfbf2020bdd7da5e92"
 EDITIONS = {"en": (0, "english_rwwad", "1.0.19"), "de": (1, "german_rwwad", "1.0.15")}
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=5)
 def _load(filename, expected):
     raw = Path(__file__).with_name(filename).read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected:
@@ -26,7 +30,22 @@ def record(key):
     if not item:
         raise word_sync.SyncError(f"Timing unavailable for {key}")
     retry = _load("word_rechecks.json", RECHECK_HASH).get(key)
-    return {**item, "retry": retry} if retry else item
+    item = word_windows.adjust_record(key, item)
+    if retry is None:
+        retry = _load("word_acoustics.json", EXTRA_HASH).get(key)
+    adaptive = retry is not None
+    phrases = _load("word_phrases.json", MEANING_HASH).get(key, {})
+    return {**item, "phrases": phrases, "adaptive_pages": adaptive,
+            **({"order_conflict": True} if retry == "order" else {"retry": retry} if retry else {})}
+
+
+def scope(ayah):
+    key = f"{ayah.surah_number}:{ayah.ayah_number}"
+    if key == "2:177":
+        return "phrase"
+    mapping = record(key)["phrases"]
+    flags = [t.language in mapping for t in ayah.ordered_translations]
+    return "phrase" if all(flags) else "mixed" if any(flags) else "ayah"
 
 
 def cues(ayah):

@@ -1,0 +1,141 @@
+"""Reproduce the Read 92 window deltas using the same pinned inputs as verify_word_catalog."""
+import argparse
+import csv
+import hashlib
+import subprocess
+import json
+from pathlib import Path
+
+from engine.audio import parse_surah_timing_payload
+from engine.word_sync import MIN_CONFIDENCE, _check_rows
+from engine.catalog_sync import EXTRA_HASH
+from scripts.verify_word_catalog import BUNDLE, checked, reconstruct
+
+# These windows have a separate exact recording review or an existing pilot.
+FIXED = {"1:1", "2:35", "2:125", "2:177", "2:182", "2:192"}
+
+
+def verified_edge(rows, retry, index):
+    """Keep the original interval. Only corroborate confidence on the same word."""
+    edge = rows[index]
+    if edge[3] >= MIN_CONFIDENCE or not isinstance(retry, list):
+        return edge
+    _check_rows(retry)
+    if [r[0] for r in rows] != [r[0] for r in retry]:
+        return edge
+    other = retry[index]
+    if (other[3] < MIN_CONFIDENCE or abs(edge[1] - other[1]) > 160
+            or abs(edge[2] - other[2]) > 160):
+        return edge
+    return [*edge[:3], other[3]]
+
+
+def boundary(left, right):
+    """Touching half-open intervals are disjoint. Never split an overlap."""
+    if (right[0] != 1 or min(left[3], right[3]) < MIN_CONFIDENCE
+            or not left[1] < left[2] <= right[1] < right[2]):
+        return None
+    return left[2], right[1]
+
+
+def recording_end(last_word, decoded_ms):
+    # The model places its last boundary on a 40 ms grid. A file may actually
+    # end up to half a frame earlier. Never clip recorded speech or add padding.
+    if last_word > decoded_ms + 20:
+        return None
+    return min(last_word, decoded_ms)
+
+
+def decoded_milliseconds(path, digest):
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError(f"Wrong recording for {path.name}")
+    pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
+                                   "-map", "0:a:0", "-ar", "1000", "-ac", "1",
+                                   "-f", "s16le", "-"])
+    return len(pcm) // 2
+
+
+def corrections(root, audio_dir):
+    raw = checked(root / "openings.csv",
+                  "6d106284f5e993002a077e9fe229b3ca737aeef07bf2ed62144eac7fadb01d1a")
+    openings = {int(row["surah"]): row for row in csv.DictReader(raw.decode().splitlines())
+                if row["reciter"] == "yasser-dosari"}
+    records = reconstruct(root)
+    retries = json.loads(checked(BUNDLE.with_name("word_acoustics.json"), EXTRA_HASH))
+    if json.loads(BUNDLE.read_bytes()) != records:
+        raise ValueError("Unexpected catalog")
+    result = {}
+    for surah in sorted({int(k.split(":")[0]) for k in records}):
+        rows = json.loads((root / f"{surah:03}.json").read_bytes())
+        audio = parse_surah_timing_payload((root / f"read92/{surah}.json").read_bytes(),
+                                           expected_surah=surah)
+        original = {t.ayah_number: (t.start_ms, t.end_ms) for t in audio.timings}
+        adjusted = {n: list(pair) for n, pair in original.items()}
+        for n, (start, end) in original.items():
+            key = f"{surah}:{n}"
+            if key not in records or key in FIXED:
+                continue
+            events = rows[str(n)]
+            if events[0][1] >= start and events[-1][2] <= end + 500 and events[-1][1] < end:
+                continue
+            new_start = new_end = None
+            if n == 1 and events[0][1] < start:
+                opening = openings[surah]
+                if (opening["surah_own_voice"] != "1" or events[0][3] < MIN_CONFIDENCE
+                        or opening["first_word_ms"] != str(events[0][1])
+                        or opening["reciter_starts_ms"] == ""
+                        or int(opening["reciter_starts_ms"]) > events[0][1]):
+                    continue
+                new_start = events[0][1]
+            if n == len(original) and events[-1][2] > end:
+                path = audio_dir / f"{surah:03}.mp3"
+                if not path.is_file() or events[-1][3] < MIN_CONFIDENCE:
+                    continue
+                new_end = recording_end(events[-1][2],
+                                        decoded_milliseconds(path, records[key]["audio_sha256"]))
+                if new_end is None or new_end <= events[-1][1]:
+                    continue
+            updates = []
+            for left in (n - 1, n):
+                right = left + 1
+                if left not in original or right not in original:
+                    continue
+                old_end, old_start = original[left][1], original[right][0]
+                last = verified_edge(rows[str(left)], retries.get(f"{surah}:{left}"), -1)
+                first = verified_edge(rows[str(right)], retries.get(f"{surah}:{right}"), 0)
+                if last[2] <= old_end <= old_start <= first[1]:
+                    continue
+                pair = boundary(last, first)
+                if (pair is None or f"{surah}:{left}" in FIXED or f"{surah}:{right}" in FIXED
+                        or last[0] != max(e[0] for e in rows[str(left)])):
+                    break
+                updates.append((left, right, pair))
+            else:
+                if new_start is not None:
+                    adjusted[n][0] = new_start
+                if new_end is not None:
+                    adjusted[n][1] = new_end
+                for left, right, (stop, begin) in updates:
+                    adjusted[left][1] = stop
+                    adjusted[right][0] = begin
+        previous = 0
+        for n, (start, end) in adjusted.items():
+            if not previous <= start < end:
+                raise ValueError(f"Conflicting windows at {surah}:{n}")
+            previous = end
+            if (start, end) != original[n]:
+                result[f"{surah}:{n}"] = [*original[n], start, end]
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sources", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--audio-dir", type=Path, required=True)
+    args = parser.parse_args()
+    data = (json.dumps(corrections(args.sources, args.audio_dir), separators=(",", ":")) + "\n").encode()
+    with args.output.open("xb") as target:
+        target.write(data)
+    print(hashlib.sha256(data).hexdigest())

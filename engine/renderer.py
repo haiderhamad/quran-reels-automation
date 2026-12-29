@@ -1559,7 +1559,8 @@ def _build_ass_subtitles(
         if config.word_sync_catalog:
             ayah_results.append({"verse_key": f"{ayah.surah_number}:{ayah.ayah_number}",
                                  "subtitle_mode": "CATALOG_WORD_SYNC",
-                                 "translation_scope": "phrase" if (ayah.surah_number, ayah.ayah_number) == (2, 177) else "ayah",
+                                 "translation_scope": catalog_sync.scope(ayah),
+                                 "meaning_bundle_sha256": catalog_sync.MEANING_HASH,
                                  "pilot_bundle_sha256": word_sync.SAMPLE_SHA256,
                                  "timing_bundle_sha256": catalog_sync.TIMING_HASH,
                                  "translation_bundle_sha256": catalog_sync.TEXT_HASH})

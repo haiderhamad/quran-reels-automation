@@ -838,6 +838,8 @@ def run_job(
 
         # Subtitle and visual style configuration from stored config
         render_cfg = build_render_config_from_stored_config(stored_config)
+        if source_env.get("QURAN_REELS_WORD_SYNC") == "true":
+            render_cfg = replace(render_cfg, word_sync_catalog=True)
 
         # Build RunRequest for pure engine
         run_req = RunRequest(

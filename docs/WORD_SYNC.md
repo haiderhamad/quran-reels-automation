@@ -4,15 +4,21 @@ The [Read 92 timing inventory](WORD_DATA.md) and translation fingerprints are bu
 
 ## Hosted checks and rollout
 
-The existing repository safety workflow discovers the tracked tests on a standard Ubuntu runner. No alignment model, Mac, OCR, API token or extra scheduled job is required for these tests. The offline checks verify the complete inventory, exercise real libass measurement on 2:52, reject substituted recordings. They do not download all recordings or send media.
+The existing Ubuntu safety workflow discovers the tracked tests. The scheduled rehearsal ticks the Berlin scheduler twice, claims one slot, runs the generation worker for 2:43, encodes H.264/AAC with native subtitles and runs the final OpenCV safety check. It uses a generated background, a silent fixture with its own test digest and the dashboard sample text. Storage, provider responses, delivery and receipts are simulated. No live posting account or alignment model is needed. The test blocks Python socket connections and verifies that a pending receipt cannot count as a confirmed post.
+
+With the normal Python dependencies, verified CV models, fonts and FFmpeg installed, run the following from the repository root.
 
 ```sh
-python3 -m unittest tests.test_catalog_sync tests.test_word_sync
+python3 -m unittest tests.test_catalog_sync tests.test_word_sync tests.test_word_windows tests.test_dry_cycle
 ```
 
-This isolated test branch includes only the timing compiler, renderer, evidence checks and review tools. The production workflow is unchanged.
+The isolated test branch leaves the production workflows unchanged.
 
-The pilot maps independent English and German meaning spans for Al-Baqarah 35, 125, 177, 182 and 192. Elsewhere, Arabic advances in groups of up to four spoken words with at most two lines. Each translation stays whole until the verse changes. No word-count interpolation is used. Oversize layouts fail closed. The worker reuses bundled acoustic rechecks including 18 additional matching Al-Baqarah records. In the current inventory, 1,594 keys pass clock validation, 323 lack an accepted recheck and 292 stop at an interval violation. Only 2:177 uses phrase mappings in catalog mode. The four other phrase maps remain preview-only. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. Changed windows require distinct verification. These are first failure counts, not a count of publishable reels.
+## Coverage and limitations
+
+Of 2,209 shortlist keys, 2,103 passed the timing checks on the frozen text and recording windows. Of 615 previously refused, 509 recovered. The remaining 106 stop on the first failure (67 window conflicts, 22 conflicting heard orders, 17 uncertain page boundaries). They must not receive estimated timestamps. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
+
+Arabic pages contain at most four spoken words and two visible lines. The renderer can move a visual break earlier to avoid a doubtful start. Translation changes are independently anchored to Arabic word positions. Both languages have phrase maps on 201 keys, one language on 87 and neither on 1,921. This count includes held keys. Each unmapped language retains the complete verse. A short verse may already express one complete thought. Long unmapped translations may still fail layout. These candidate mappings need editorial review before deployment.
 
 ## Make a private MP4
 

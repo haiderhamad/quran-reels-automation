@@ -89,8 +89,11 @@ class CatalogSyncTests(unittest.TestCase):
 
     def test_line_refusal_has_measured_evidence(self):
         from engine.renderer import SubtitlePreflightError
+        from unittest.mock import patch
+        # Exercise the original unsplit fallback. Both approved 2:52 phrases now fit one line.
         cfg = replace(self.cfg, subtitle_config=replace(self.cfg.subtitle_config, translation_max_lines=1))
-        with self.assertRaises(SubtitlePreflightError) as caught:
+        whole = dict(catalog_sync.record("2:52"), phrases={})
+        with patch.object(catalog_sync, "record", return_value=whole), self.assertRaises(SubtitlePreflightError) as caught:
             preflight_subtitle_layout(self.req, cfg)
         self.assertEqual(caught.exception.language, "en")
         self.assertGreater(caught.exception.required_lines, 1)
@@ -129,3 +132,40 @@ class CatalogSyncTests(unittest.TestCase):
                 self.assertIsNotNone(bounds)
                 positions.append(bounds)
         self.assertNotEqual(positions[0], positions[1])
+
+    def test_phrase_maps_are_independent_and_lossless(self):
+        cues = catalog_sync.cues(self.ayah)
+        for i, t in enumerate(self.ayah.translations):
+            chunks = list(dict.fromkeys(c.texts[i] for c in cues))
+            self.assertEqual(len(chunks), 2)
+            self.assertEqual(" ".join(chunks), t.text)
+        self.assertEqual(cues[-1].texts, ("so that you may be grateful.", "auf dass ihr dankbar wäret."))
+        self.assertEqual(catalog_sync.scope(self.ayah), "phrase")
+        self.assertEqual(cues[0].start, catalog_sync.record("2:52")["events"][0][1])
+        self.assertEqual(cues[-1].end, self.ayah.end_ms)
+
+    def test_second_pass_and_meaning_maps_are_bound_to_actual_word_positions(self):
+        from engine.word_sync import _check_rows
+        retries = catalog_sync._load("word_acoustics.json", catalog_sync.EXTRA_HASH)
+        self.assertEqual(len(retries), 615)
+        self.assertEqual(sum(r == "order" for r in retries.values()), 22)
+        for key, retry in retries.items():
+            item = catalog_sync.record(key)
+            if retry == "order":
+                self.assertTrue(item["order_conflict"])
+                continue
+            _check_rows(retry)
+            self.assertEqual([r[0] for r in item["events"]], [r[0] for r in retry])
+        maps = catalog_sync._load("word_phrases.json", catalog_sync.MEANING_HASH)
+        for key, mapping in maps.items():
+            self.assertTrue(mapping and set(mapping) <= {"en", "de"})
+            positions = {e[0] for e in catalog_sync.record(key)["events"]}
+            for spans in mapping.values():
+                self.assertEqual(spans[0][0], 1)
+                self.assertGreater(len(spans), 1)
+                previous = (0, 0)
+                for pos, end in spans:
+                    self.assertIn(pos, positions)
+                    self.assertGreater(pos, previous[0])
+                    self.assertGreater(end, previous[1])
+                    previous = (pos, end)

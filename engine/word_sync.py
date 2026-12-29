@@ -166,6 +166,17 @@ def _check_rows(rows: list) -> None:
         previous = row[2]
 
 
+def _page_starts(count, record):
+    # A shorter visual page can avoid a weak page turn. Translation anchors
+    # and heard events are immutable and still checked by timeline().
+    weak = {r[0] for r in record["events"] if r[3] < MIN_CONFIDENCE} if record.get("adaptive_pages") else set()
+    starts = [1]
+    while starts[-1] + 4 <= count:
+        limit = starts[-1] + 4
+        starts.append(next((i for i in range(limit, starts[-1], -1) if i not in weak), limit))
+    return starts
+
+
 def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
     """Compile a catalog record after the caller verifies recording bytes and translations."""
     if not isinstance(record, dict) or not isinstance(record.get("source"), dict):
@@ -176,6 +187,8 @@ def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
     digest = record.get("audio_sha256")
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise SyncError("Missing recording digest")
+    if record.get("order_conflict"):
+        raise TimingRefusal(identity["verse"], "weak", "Acoustic recheck changed word order")
     _check_rows(record.get("events"))
     if record.get("retry") is not None:
         _check_rows(record["retry"])
@@ -189,8 +202,10 @@ def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
         # Reuse acoustic evidence only. Other proposed phrase maps remain in preview.
         record = {**record, "retry": pilot.get("retry")}
 
-    # Arabic grouping is visual only. Keep both meanings intact for the entire verse.
-    starts = list(range(1, len(spoken_units(ayah.arabic_text)) + 1, 4))
-    translations = {t.language: [[1, len(t.text.split())]] for t in ayah.ordered_translations}
+    # Each source-bound translation advances independently at its own Arabic anchor.
+    starts = _page_starts(len(spoken_units(ayah.arabic_text)), record)
+    phrases = record.get("phrases", {})
+    translations = {t.language: phrases.get(t.language, [[1, len(t.text.split())]])
+                    for t in ayah.ordered_translations}
     return timeline(ayah, {"source": identity, "events": record["events"],
                            "retry": record.get("retry"), "ar": starts, **translations})

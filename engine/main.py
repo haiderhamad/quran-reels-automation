@@ -786,7 +786,11 @@ def generate_reel(
 
             # Production timing candidates are restricted to the approved corpus.
             eligible_timings = []
-            for timing in surah_audio.timings:
+            timings = surah_audio.timings
+            if request.render_config.word_sync_catalog:
+                from engine.word_windows import adjust_timings
+                timings = adjust_timings(surah_num, timings)
+            for timing in timings:
                 approved_keys = (
                     frozenset(request.owner_reviewed_ayah_keys or (request.owner_ayah_key, request.owner_pending_successor)) - {None} if request.owner_ayah_key is not None
                     else production_authorization.authorized_verse_keys

@@ -159,3 +159,15 @@ class WordSyncTests(unittest.TestCase):
         record["retry"] = [row.copy() for row in record["events"]]
         with self.assertRaisesRegex(ws.SyncError, "boundary"):
             ws.catalog_timeline(ayah, record)
+
+    def test_acoustic_evidence_only_moves_a_visual_break(self):
+        ayah, record = self.catalog_fixture()
+        record["events"][-1][3] = .2
+        record["retry"] = [row.copy() for row in record["events"]]
+        record["adaptive_pages"] = True
+        cues = ws.catalog_timeline(ayah, record)
+        self.assertIsNone(cues[-1].word)
+        self.assertEqual(cues[-1].arabic, ("د", "هـ ۩"))
+        record["phrases"] = {"en": [[1, 2], [5, 3]]}
+        with self.assertRaises(ws.TimingRefusal):
+            ws.catalog_timeline(ayah, record)

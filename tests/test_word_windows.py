@@ -1,0 +1,70 @@
+"""Read 92 window correction is opt-in and never clips a neighbor."""
+import json
+from pathlib import Path
+import unittest
+
+from engine.audio import AyahTiming
+from engine import word_windows
+from scripts.build_word_windows import boundary, recording_end, verified_edge
+
+
+class WordWindowTests(unittest.TestCase):
+    def test_last_word_has_no_audio_beyond_verified_eof(self):
+        self.assertEqual(recording_end(3200, 3189), 3189)
+        self.assertEqual(recording_end(3200, 3380), 3200)
+        self.assertIsNone(recording_end(3200, 3179))
+
+    def test_confirm_edge_only_with_same_order_and_consistent_acoustics(self):
+        rows = [[1, 200, 820, 0.39], [2, 820, 990, 0.88]]
+        retry = [[1, 180, 810, 0.75], [2, 810, 950, 0.7]]
+        self.assertEqual(verified_edge(rows, retry, 0), [1, 200, 820, 0.75])
+        for bad in ([1, 10, 810, 0.8], [1, 200, 810, 0.48], [2, 200, 810, 0.8]):
+            self.assertEqual(verified_edge(rows, [bad, retry[1]], 0), rows[0])
+        self.assertEqual(verified_edge(rows, retry[:1], 0), rows[0])
+        self.assertEqual(verified_edge(rows, "order", 0), rows[0])
+
+    def test_only_exact_confident_neighbors(self):
+        left = [5, 800, 900, 0.9]
+        right = [1, 900, 1100, 0.9]
+        self.assertEqual(boundary(left, right), (900, 900))
+        self.assertIsNone(boundary(left, [1, 899, 1100, 0.9]))
+        self.assertIsNone(boundary(left, [1, 900, 1100, 0.1]))
+        self.assertIsNone(boundary(left, [2, 900, 1100, 0.9]))
+
+    def test_pair_uses_same_actual_boundary_before_duration_selection(self):
+        pair = (AyahTiming(2, 52, 1004620, 1014160), AyahTiming(2, 53, 1014160, 1022060))
+        result = word_windows.adjust_timings(2, pair)
+        self.assertEqual(result[0].end_ms, 1013800)
+        self.assertEqual(result[1].start_ms, 1013800)
+        self.assertEqual(result[1].end_ms, 1022320)
+        self.assertEqual(pair[0].end_ms, 1014160)
+        with self.assertRaises(ValueError):
+            word_windows.adjust_timings(2, (AyahTiming(2, 53, 1014161, 1022060),))
+
+    def test_opening_and_pilot_are_unchanged(self):
+        for row in (AyahTiming(1, 1, 300, 3240), AyahTiming(2, 177, 3807120, 3874900)):
+            self.assertEqual(word_windows.adjust_timings(row.surah_number, (row,)), (row,))
+
+    def test_changed_catalog_edges_cover_events_without_changing_text(self):
+        records = json.loads((Path(__file__).parents[1] / "engine/word_catalog.json").read_bytes())
+        count = 0
+        for key, row in records.items():
+            adjusted = word_windows.adjust_record(key, row)
+            if adjusted == row:
+                continue
+            self.assertEqual(adjusted["events"], row["events"])
+            self.assertEqual(adjusted["source"]["ar"], row["source"]["ar"])
+            for index, edge in ((0, "start"), (-1, "end")):
+                if adjusted["source"][edge] != row["source"][edge]:
+                    actual = adjusted["source"][edge]
+                    expected = row["events"][index][1 if index == 0 else 2]
+                    if index == -1 and actual != expected:
+                        from engine.audio import STANDARD_SURAH_AYAH_COUNTS
+                        surah, number = map(int, key.split(":"))
+                        self.assertEqual(number, STANDARD_SURAH_AYAH_COUNTS[surah])
+                        self.assertLessEqual(actual, expected)
+                        self.assertLessEqual(expected - actual, 20)
+                    else:
+                        self.assertEqual(actual, expected)
+            count += 1
+        self.assertGreater(count, 100)
