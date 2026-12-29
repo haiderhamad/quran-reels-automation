@@ -46,6 +46,7 @@ from engine.background_pool import (
     VerifiedBackgroundRecord,
     compute_render_config_fingerprint,
     select_verified_pool_records,
+    verified_montage,
     background_reuse_warnings,
     make_provider,
 )
@@ -191,10 +192,13 @@ class RunRequest:
     owner_reviewed_registry: tuple[tuple[str, ...], ...] = REVIEWED_OWNER_PASSAGES
     owner_reviewed_approval: ReviewedPassageApproval | None = None
     allow_long_owner_ayah: bool = False
+    allow_nur_31: bool = False
 
     @property
     def long_catalog_ayah_enabled(self) -> bool:
-        return (self.allow_long_owner_ayah is True and self.render_config.word_sync_catalog is True
+        # Re-evaluate the permission when a same-slot alternate changes the key.
+        allowed = self.allow_nur_31 if self.owner_ayah_key == "24:31" else self.allow_long_owner_ayah
+        return (allowed is True and self.render_config.word_sync_catalog is True
                 and self.owner_ayah_key is not None and not self.owner_reviewed_ayah_keys)
 
     def __post_init__(self) -> None:
@@ -1303,17 +1307,20 @@ def generate_reel(
         # Provider IDs locate the current variant; the stored SHA-256 binds the
         # prior source scan to the bytes downloaded for this run.
         render_config_fp = compute_render_config_fingerprint(request.render_config)
+        single_minimum = target_reel_duration * 0.5
         pool_records = select_verified_pool_records(
             request.verified_background_records,
             request.background_usage_events,
-            required_duration_seconds=target_reel_duration * 0.5,
+            required_duration_seconds=single_minimum,
             recent_asset_ids=tuple(recent_ids),
             render_config_fingerprint=render_config_fp,
             seed=request.seed,
         )
         unavailable_pool_records: set[str] = set()
 
-        def _acquire_pool_record(record: VerifiedBackgroundRecord) -> bool:
+        def _acquire_pool_record(
+            record: VerifiedBackgroundRecord, minimum_duration: float = single_minimum,
+        ) -> bool:
             nonlocal background_source_mode
             # Alternate encodes of an already acquired video are not distinct
             # backgrounds. Keep variants available only until one succeeds.
@@ -1343,7 +1350,7 @@ def generate_reel(
                     getattr(record, "provider_variant_id", getattr(record, "provider_file_id", "")),
                 )
                 if (
-                    candidate.duration_seconds < target_reel_duration * 0.5
+                    candidate.duration_seconds < minimum_duration
                     or candidate.file_width < 1080
                     or candidate.file_height < 1920
                 ):
@@ -1436,6 +1443,33 @@ def generate_reel(
                 if _acquire_pool_record(record):
                     if len(safe_pool_records) >= pool_prefetch_count:
                         break
+
+        if not safe_backgrounds and strategy == "auto_prefer_single" and request.max_background_clips > 1:
+            # Previously verified short sources only. A partial montage is never rendered.
+            short_records = select_verified_pool_records(
+                [r for r in request.verified_background_records if r.duration_seconds < single_minimum],
+                request.background_usage_events, required_duration_seconds=0,
+                recent_asset_ids=tuple(recent_ids), render_config_fingerprint=render_config_fp,
+                seed=request.seed,
+            )
+            crossfade = request.render_config.crossfade_seconds
+            for _ in range(request.max_render_attempts):
+                group = verified_montage(
+                    [r for r in short_records if r.record_id not in unavailable_pool_records],
+                    target_seconds=target_reel_duration, crossfade_seconds=crossfade,
+                    max_clips=min(request.max_background_clips, request.render_config.max_backgrounds),
+                )
+                if not group:
+                    break
+                segment = (target_reel_duration + (len(group) - 1) * crossfade) / len(group)
+                if all(_acquire_pool_record(r, segment) for r in group):
+                    strategy = "multiple"
+                    pool_records = short_records
+                    emit_log(f"[BACKGROUND] source=VERIFIED_POOL montage_clips={len(group)}")
+                    break
+                safe_backgrounds.clear()
+                safe_candidates.clear()
+                safe_pool_records.clear()
 
         if not safe_backgrounds:
             if request.owner_ayah_key is not None:

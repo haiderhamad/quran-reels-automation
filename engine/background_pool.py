@@ -1516,6 +1516,30 @@ def make_provider(name: str, *, api_key: Optional[str] = None) -> BackgroundProv
     raise BackgroundPoolError(f"Unsupported background provider '{provider}'.")
 
 
+def verified_montage(
+    records: Sequence[VerifiedBackgroundRecord], *, target_seconds: float,
+    crossfade_seconds: float, max_clips: int,
+) -> tuple[VerifiedBackgroundRecord, ...]:
+    """Cover equal renderer segments at natural speed, including each xfade."""
+    from itertools import combinations
+    from engine.visual_coherence import are_all_clips_coherent, extract_visual_attributes
+
+    if target_seconds <= 0 or crossfade_seconds < 0:
+        return ()
+    for count in range(2, min(max_clips, 3) + 1):
+        segment = (target_seconds + (count - 1) * crossfade_seconds) / count
+        viable = [r for r in records if is_runtime_eligible(r) and r.duration_seconds >= segment]
+        attributes = {r.record_id: extract_visual_attributes(r.query, r.render_robustness) for r in viable}
+        for group in combinations(viable, count):
+            if len({(r.provider, r.provider_asset_id) for r in group}) != count:
+                continue
+            if len({r.content_sha256 for r in group}) != count:
+                continue
+            if are_all_clips_coherent([attributes[r.record_id] for r in group])[0]:
+                return group
+    return ()
+
+
 def select_verified_pool_records(
     records: Sequence[VerifiedBackgroundRecord],
     usage_events: Sequence[BackgroundUsageEvent | HistoricalBackgroundUse],

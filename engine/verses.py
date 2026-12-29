@@ -374,6 +374,7 @@ def _select_exact_owner_reviewed_passage(
 
 
 LONG_OWNER_KEYS = frozenset({
+    "24:31",
     "2:187", "2:259", "4:23", "5:6", "10:24", "22:5", "24:61", "33:50", "58:22",
 })
 
@@ -385,7 +386,12 @@ def long_owner_window(key: str, maximum: float) -> dict | None:
     from engine.catalog_sync import record
     item = record(key)
     source = item["source"]
-    if source["verse"] != key or not 70000 < source["end"] - source["start"] <= 90000:
+    if source["verse"] != key:
+        return None
+    if key == "24:31":
+        if (source["start"], source["end"]) != (523559, 624900):
+            return None
+    elif not 70000 < source["end"] - source["start"] <= 90000:
         return None
     return {"read_id": 92, "clip_start_ms": source["start"], "end_ms": source["end"],
             "recording_sha256": item["audio_sha256"]}

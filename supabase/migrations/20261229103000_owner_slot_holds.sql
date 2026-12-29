@@ -181,7 +181,9 @@ begin
 
   -- Opt-in, complete Read 92 singletons only. Preserve the configured maximum in the audit row.
   owner := r.value#>'{provenance,owner_v1}';
-  if maximum_ms=70000 and p_duration_ms between 70001 and 90000
+  if maximum_ms=70000 and (
+          p_duration_ms between 70001 and 90000
+          or (p_keys=array['24:31'] and p_duration_ms=101341))
       and (not p_dispatch or (
           r.value#>>'{provenance,subtitle_ayahs,0,subtitle_mode}'='CATALOG_WORD_SYNC'
           and r.value#>>'{provenance,subtitle_ayahs,0,verse_key}'=first_key))
@@ -189,6 +191,7 @@ begin
         select 1 from (values
       ('10:24', 573260, 646000, '485ef78c4733891fb9dd8ec9b6d0d14ba58c862b184ae278c449aa9579e5c2f5'),
       ('22:5', 69920, 158380, '5deeed0999dadf6a11e86a758b75a8e7f4fd39a31b5cf366df84af46603c0c0d'),
+      ('24:31', 523559, 624900, 'aa3b7e4192581c92bd811bb5a5ed04fb5d5e64985828a532cb7b5a0e63b4271a'),
       ('24:61', 1375480, 1454300, 'aa3b7e4192581c92bd811bb5a5ed04fb5d5e64985828a532cb7b5a0e63b4271a'),
       ('2:187', 4098020, 4168260, 'd390ae18bf320e6073e4736a72e8dd4a24ea363a80ab4696281e2b990d2aeb25'),
       ('2:259', 6236440, 6307320, 'd390ae18bf320e6073e4736a72e8dd4a24ea363a80ab4696281e2b990d2aeb25'),
