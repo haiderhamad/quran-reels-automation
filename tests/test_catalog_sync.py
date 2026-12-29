@@ -213,5 +213,11 @@ class CatalogSyncTests(unittest.TestCase):
             else:
                 self.assertTrue(all(a.end == b.start for a, b in zip(cues, cues[1:])), key)
                 self.assertEqual(cues[-1].end, ayah.end_ms, key)
+                if "confirmation" in item:
+                    highlighted = {cue.start for cue in cues if cue.word is not None}
+                    for context in item["confirmation"]["contexts"].values():
+                        for original, row in zip(item["events"], context, strict=True):
+                            if original[1] in highlighted:
+                                self.assertGreaterEqual(row[3], ws.MIN_CONFIDENCE, key)
                 outcomes["pass"] += 1
         self.assertEqual(outcomes, {"pass": 2128, "window": 58, "weak": 14, "boundary": 8})
