@@ -2,8 +2,9 @@
 import argparse
 import csv
 import hashlib
-import subprocess
 import json
+import struct
+import subprocess
 from pathlib import Path
 
 from engine.audio import parse_surah_timing_payload
@@ -28,6 +29,43 @@ def verified_edge(rows, retry, index):
             or abs(edge[2] - other[2]) > 160):
         return edge
     return [*edge[:3], other[3]]
+
+
+def corroborated_edge(rows, retry, contexts, index):
+    """Preserve original intervals. Both additional neighboring decodes must agree."""
+    original = verified_edge(rows, retry, index)
+    if original[3] >= MIN_CONFIDENCE or retry == "order" or len(contexts) != 2:
+        return original
+    confidence = min(verified_edge(rows, sample, index)[3] for sample in contexts)
+    return [*original[:3], confidence] if confidence >= MIN_CONFIDENCE else original
+
+
+def opening_samples(path, digest):
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError(f"Wrong recording for {path.name}")
+    pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
+                                   "-map", "0:a:0", "-ar", "16000", "-ac", "1",
+                                   "-t", "1", "-f", "s16le", "-"])
+    return struct.unpack(f"<{len(pcm)//2}h", pcm)
+
+
+def direct_opening(events, retry, path, digest):
+    """Verify a file that starts immediately with word 1 and has no voice-start field."""
+    first = events[0]
+    if (first[0] != 1 or first[1] not in (0, 40) or first[3] < MIN_CONFIDENCE
+            or not isinstance(retry, list)
+            or [e[0] for e in events] != [e[0] for e in retry]
+            or retry[0][3] < MIN_CONFIDENCE or abs(retry[0][1] - first[1]) > 40
+            or abs(retry[0][2] - first[2]) > 40):
+        return False
+    _check_rows(retry)
+    samples = opening_samples(path, digest)
+    edge = first[1] * 16
+    # Require at most one frame of silence below -60 dBFS and actual signal
+    # above -30 dBFS within the first word. Never remove an audible introduction.
+    return (max(map(abs, samples[:edge]), default=0) <= 32
+            and max(map(abs, samples[edge:first[2]*16]), default=0) >= 1037)
 
 
 def boundary(left, right):
@@ -63,6 +101,12 @@ def corrections(root, audio_dir):
                 if row["reciter"] == "yasser-dosari"}
     records = reconstruct(root)
     retries = json.loads(checked(BUNDLE.with_name("word_acoustics.json"), EXTRA_HASH))
+    # Offline quran-word-align 0.4.0, pinned int8 model, digest-checked
+    # 16 kHz mono source. Each context includes the preceding and following
+    # verses when present, with margins of 3.2 and 4.8 s. Only corroborative
+    # confidence may be used. The frozen word positions and times stay intact.
+    contexts = json.loads(checked(BUNDLE.with_name("word_edge_checks.json"),
+                                  "9aa03fc115fbb4a0dd5b34495654d834777d8d5480c2ab3a6459dc0ee9ca825e"))
     if json.loads(BUNDLE.read_bytes()) != records:
         raise ValueError("Unexpected catalog")
     result = {}
@@ -84,8 +128,10 @@ def corrections(root, audio_dir):
                 opening = openings[surah]
                 if (opening["surah_own_voice"] != "1" or events[0][3] < MIN_CONFIDENCE
                         or opening["first_word_ms"] != str(events[0][1])
-                        or opening["reciter_starts_ms"] == ""
-                        or int(opening["reciter_starts_ms"]) > events[0][1]):
+                        or (opening["reciter_starts_ms"] == "" and not direct_opening(
+                            events, retries.get(key), audio_dir / f"{surah:03}.mp3",
+                            records[key]["audio_sha256"]))
+                        or int(opening["reciter_starts_ms"] or 0) > events[0][1]):
                     continue
                 new_start = events[0][1]
             if n == len(original) and events[-1][2] > end:
@@ -102,8 +148,9 @@ def corrections(root, audio_dir):
                 if left not in original or right not in original:
                     continue
                 old_end, old_start = original[left][1], original[right][0]
-                last = verified_edge(rows[str(left)], retries.get(f"{surah}:{left}"), -1)
-                first = verified_edge(rows[str(right)], retries.get(f"{surah}:{right}"), 0)
+                left_key, right_key = f"{surah}:{left}", f"{surah}:{right}"
+                last = corroborated_edge(rows[str(left)], retries.get(left_key), contexts.get(left_key, []), -1)
+                first = corroborated_edge(rows[str(right)], retries.get(right_key), contexts.get(right_key, []), 0)
                 if last[2] <= old_end <= old_start <= first[1]:
                     continue
                 pair = boundary(last, first)

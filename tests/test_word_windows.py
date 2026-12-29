@@ -68,3 +68,33 @@ class WordWindowTests(unittest.TestCase):
                         self.assertEqual(actual, expected)
             count += 1
         self.assertGreater(count, 100)
+
+    def test_supplement_needs_both_contexts_and_same_order(self):
+        from scripts.build_word_windows import corroborated_edge
+        rows = [[1, 200, 820, 0.39], [2, 820, 990, 0.88]]
+        near = [[1, 180, 810, 0.75], [2, 810, 950, 0.7]]
+        close = [[1, 210, 810, 0.61], [2, 810, 950, 0.7]]
+        self.assertEqual(corroborated_edge(rows, None, [near, close], 0), [1, 200, 820, .61])
+        for context in ([near], [near, rows], [near, close[:1]],
+                        [near, [[1, 10, 810, .99], close[1]]]):
+            self.assertEqual(corroborated_edge(rows, None, context, 0), rows[0])
+        self.assertEqual(corroborated_edge(rows, "order", [near, close], 0), rows[0])
+
+    def test_missing_voice_metadata_requires_audio_at_file_start(self):
+        from scripts.build_word_windows import direct_opening
+        from unittest.mock import patch
+        rows = [[1, 40, 360, .98], [2, 360, 600, .99]]
+        with patch("scripts.build_word_windows.opening_samples", return_value=[0]*640 + [2000]*5120):
+            self.assertTrue(direct_opening(rows, rows, None, None))
+            self.assertFalse(direct_opening(rows, "order", None, None))
+            self.assertFalse(direct_opening(rows, [[1, 180, 370, .99], rows[1]], None, None))
+        with patch("scripts.build_word_windows.opening_samples", return_value=[1000]*5760):
+            self.assertFalse(direct_opening(rows, rows, None, None))
+
+    def test_short_openings_keep_the_original_first_word(self):
+        for surah, expected in ((112, 40), (113, 0)):
+            rows = json.loads((Path(__file__).parents[1] / "engine/word_catalog.json").read_bytes())
+            key = f"{surah}:1"
+            item = word_windows.adjust_record(key, rows[key])
+            self.assertEqual(item["source"]["start"], expected)
+            self.assertEqual(item["events"][0][1], expected)

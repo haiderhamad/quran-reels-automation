@@ -16,9 +16,9 @@ The isolated test branch leaves the production workflows unchanged.
 
 ## Coverage and limitations
 
-Of 2,209 shortlist keys, 2,103 passed the timing checks on the frozen text and recording windows. Of 615 previously refused, 509 recovered. The remaining 106 stop on the first failure (67 window conflicts, 22 conflicting heard orders, 17 uncertain page boundaries). They must not receive estimated timestamps. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
+Of 2,209 shortlist keys, 2,129 passed the timing checks on the frozen text and recording windows. Of 615 previously refused, 535 recovered. A follow-up recovered 9 of 67 window conflicts and 17 of 39 order or boundary cases, included in that total. The remaining 80 stop on the first failure (58 window conflicts, 14 conflicting heard orders, 8 uncertain page boundaries). They must not receive estimated timestamps. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
 
-Arabic pages contain at most four spoken words and two visible lines. The renderer can move a visual break earlier to avoid a doubtful start. Translation changes are independently anchored to Arabic word positions. Both languages have phrase maps on 201 keys, one language on 87 and neither on 1,921. This count includes held keys. Each unmapped language retains the complete verse. A short verse may already express one complete thought. Long unmapped translations may still fail layout. These candidate mappings need editorial review before deployment.
+Arabic pages contain at most four spoken words and two visible lines. The renderer can move a visual break earlier to avoid a doubtful start. Translation changes are independently anchored to Arabic word positions. Both languages have phrase maps on 328 keys, one language on 79 and neither on 1,802. This count includes held keys. Each unmapped language retains the complete verse. A short verse may already express one complete thought. Long unmapped translations may still fail layout. These candidate mappings need editorial review before deployment.
 
 ## Make a private MP4
 

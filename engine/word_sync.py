@@ -1,7 +1,7 @@
 """Source-bound, candidate-only word clocks for Read-92 recordings."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import re
@@ -187,6 +187,28 @@ def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
     digest = record.get("audio_sha256")
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise SyncError("Missing recording digest")
+    if "confirmation" in record:
+        proof = record["confirmation"]
+        contexts = proof["contexts"]
+        matching, attempts = proof["matching"], proof["attempts"]
+        if not (len(contexts) == 2 and 2 <= matching <= attempts and matching * 2 > attempts):
+            raise SyncError("Insufficient acoustic corroboration")
+        # Validate both rechecks independently, including any page changes.
+        reference = record["events"]
+        verified = []
+        candidate = {k: v for k, v in record.items() if k != "confirmation"}
+        for rows in contexts.values():
+            _check_rows(rows)
+            if (len(rows) != len(reference)
+                    or any(a[0] != b[0] or abs(a[1]-b[1]) > 160 for a, b in zip(rows, reference))):
+                raise SyncError("Acoustic order or onset changed")
+            verified.append(catalog_timeline(ayah, dict(candidate, retry=rows, order_conflict=False)))
+            reference = rows
+        if any(abs(a[1]-b[1]) > 160 for a, b in zip(reference, record["events"])):
+            raise SyncError("Acoustic onset drift")
+        # Do not highlight where either recheck would mute a word.
+        return [a if b.word is not None else replace(a, word=None)
+                for a, b in zip(*verified, strict=True)]
     if record.get("order_conflict"):
         raise TimingRefusal(identity["verse"], "weak", "Acoustic recheck changed word order")
     _check_rows(record.get("events"))

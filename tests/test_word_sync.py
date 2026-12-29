@@ -171,3 +171,18 @@ class WordSyncTests(unittest.TestCase):
         record["phrases"] = {"en": [[1, 2], [5, 3]]}
         with self.assertRaises(ws.TimingRefusal):
             ws.catalog_timeline(ayah, record)
+
+    def test_conflicting_order_requires_two_confirmations_and_majority(self):
+        from copy import deepcopy
+        ayah, item = self.catalog_fixture()
+        item["order_conflict"] = True
+        first = deepcopy(item["events"])
+        second = deepcopy(first)
+        item["confirmation"] = {"attempts": 5, "matching": 4, "contexts": {"1000": first, "2000": second}}
+        self.assertTrue(ws.catalog_timeline(ayah, item))
+        for bad in ({"matching": 2}, {"contexts": {"1000": first}}, {"attempts": 3}):
+            with self.assertRaises(ws.SyncError):
+                ws.catalog_timeline(ayah, dict(item, confirmation=item["confirmation"] | bad))
+        second[0][1] += 200
+        with self.assertRaises(ws.SyncError):
+            ws.catalog_timeline(ayah, item)

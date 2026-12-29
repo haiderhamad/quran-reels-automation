@@ -169,3 +169,49 @@ class CatalogSyncTests(unittest.TestCase):
                     self.assertGreater(pos, previous[0])
                     self.assertGreater(end, previous[1])
                     previous = (pos, end)
+
+    def test_native_overflow_regressions_have_bilingual_anchors(self):
+        # Individually identified at the 50px review profile, including note-heavy verses.
+        affected = ("24:61 24:31 33:50 2:233 22:5 2:187 2:259 4:23 5:6 2:229 33:37 "
+                    "65:11 2:283 18:57 24:22 22:34 7:75 7:151").split()
+        for key in affected:
+            with self.subTest(key=key):
+                item = catalog_sync.record(key)
+                for language in ("en", "de"):
+                    self.assertGreater(len(item["phrases"].get(language, [])), 1)
+        self.assertEqual(catalog_sync.record("2:255")["phrases"]["de"][1], [8, 18])
+        self.assertEqual(catalog_sync.record("2:255")["phrases"]["en"][1], [8, 19])
+
+    def test_catalog_clock_replay_with_synthetic_tokens(self):
+        # Exercise page changes on hosted runners without distributing the editions.
+        from collections import Counter
+        from engine import word_sync as ws
+        records = catalog_sync._load("word_catalog.json", catalog_sync.SOURCE_HASH)
+        self.assertEqual(len(records), 2209)
+        outcomes = Counter()
+        for key in records:
+            if key == "2:177":
+                # The pilot has separate checks and requires its original text.
+                self.assertEqual(catalog_sync.record(key)["events"], ws.sample(177)["events"])
+                continue
+            item = catalog_sync.record(key)
+            source = item["source"]
+            s, n = map(int, key.split(":"))
+            words = max(row[0] for row in item["events"])
+            translations = tuple(
+                replace(t, text=" ".join(["x"] * item["phrases"].get(t.language, [[1, 1]])[-1][1]))
+                for t in self.ayah.translations
+            )
+            ayah = RenderAyah(s, n, " ".join(["ب"] * words), translations[0].text, "",
+                              source["start"], source["end"], translations=translations)
+            fixture = dict(item, source=dict(source, ar=ws.source_identity(ayah)["ar"]))
+            try:
+                cues = ws.catalog_timeline(ayah, fixture)
+            except ws.TimingRefusal as exc:
+                self.assertNotIn("confirmation", item, key)
+                outcomes[exc.issue] += 1
+            else:
+                self.assertTrue(all(a.end == b.start for a, b in zip(cues, cues[1:])), key)
+                self.assertEqual(cues[-1].end, ayah.end_ms, key)
+                outcomes["pass"] += 1
+        self.assertEqual(outcomes, {"pass": 2128, "window": 58, "weak": 14, "boundary": 8})

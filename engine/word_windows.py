@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-WINDOW_HASH = "7e6900b7aa63f970b79af2192dbfe59e7ca7276214c21cee972b4caf9a273369"
+WINDOW_HASH = "c2441b0683513ba839be134f05d5c2fbd88a4ff052b3aa12b84b472537e52dbc"
 
 
 @lru_cache(maxsize=1)
