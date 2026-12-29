@@ -16,3 +16,7 @@
 | Other dependencies | Python packages, Node packages and system tools retain their respective licenses. The Python manifest and dashboard lockfile identify the direct and resolved Node dependencies. [Python requirements](requirements.txt) and [dashboard lockfile](apps/dashboard/package-lock.json) |
 
 The four layout preview ayahs are the only bundled provider text samples for the dashboard. Full Quran and translation datasets, source-text alignment manifests, recitations and stock video are omitted. The Worker reconstructs subtitle text from the referenced source editions. Rights to the source repositories, software dependencies and individual provider content require review before redistribution or broadcasting.
+
+## Offline word timing candidates
+
+The [word timing review](docs/WORD_SYNC.md) adapts [2,209 shortlist records](docs/WORD_DATA.md), including five Al-Baqarah pilot mappings, by [Voltarostudio](https://huggingface.co/datasets/voltarostudio/quran-word-timings-mp3quran) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes include extraction, secondary checks, display boundaries and proposed translation mappings. The timing license covers neither the underlying audio nor translations.

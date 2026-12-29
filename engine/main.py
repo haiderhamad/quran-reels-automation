@@ -64,6 +64,7 @@ from engine.quran import (
     fetch_quran_data,
     validate_quran_source_for_run,
 )
+from engine import catalog_sync, word_sync
 from engine.renderer import (
     RenderAyah,
     RenderBackground,
@@ -440,6 +441,19 @@ class RunResult:
     stages_completed: tuple[str, ...] = ()
     failure_reason: Optional[str] = None
     provenance: dict = field(default_factory=dict)
+
+
+def _catalog_evidence(ayahs, preflight):
+    if len(ayahs) != len(preflight.ayahs):
+        raise ValueError("Incomplete word timing evidence")
+    for ayah, evidence in zip(ayahs, preflight.ayahs):
+        if (evidence.get("verse_key") != f"{ayah.surah_number}:{ayah.ayah_number}"
+                or evidence.get("subtitle_mode") != "CATALOG_WORD_SYNC"
+                or evidence.get("timing_bundle_sha256") != catalog_sync.TIMING_HASH
+                or evidence.get("translation_bundle_sha256") != catalog_sync.TEXT_HASH
+                or evidence.get("pilot_bundle_sha256") != word_sync.SAMPLE_SHA256):
+            raise ValueError("Word timing evidence mismatch")
+    return preflight.ayahs
 
 
 def _prioritize_authorized_surahs(
@@ -1102,6 +1116,8 @@ def generate_reel(
                     f"SUBTITLE_PREFLIGHT_FAILED; verse_key={selected_surah}:"
                     f"{first_ayah}-{last_ayah}; reason={err}"
                 ) from err
+        catalog_evidence = (_catalog_evidence(render_ayahs, subtitle_preflight)
+                            if request.render_config.word_sync_catalog else None)
         stages.append(STAGE_PREFLIGHTING_SUBTITLES)
         subtitle_modes = ",".join(
             f"{ayah.surah_number}:{ayah.ayah_number}={ayah.subtitle_mode or 'UNRESOLVED'}"
@@ -2126,8 +2142,8 @@ def generate_reel(
             if not selected_indices or index in selected_indices
         ]
         subtitle_evidence = []
-        for ayah in render_ayahs:
-            evidence = dict(ayah.subtitle_provenance)
+        for index, ayah in enumerate(render_ayahs):
+            evidence = dict(catalog_evidence[index] if catalog_evidence else ayah.subtitle_provenance)
             evidence["verse_key"] = f"{ayah.surah_number}:{ayah.ayah_number}"
             evidence["arabic_source_hash"] = normalized_sha256(ayah.arabic_text)
             for translation in ayah.ordered_translations:

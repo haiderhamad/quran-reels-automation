@@ -23,6 +23,7 @@ from typing import Any, Mapping, Optional, Sequence
 from engine.layout_config import REEL_WIDTH, REEL_HEIGHT, safe_rectangle, sura_header_top
 from engine.arabic_layout import ArabicLayoutError, measure_arabic_geometry, measure_native_ass_lines
 
+from engine import catalog_sync, word_sync
 from engine.alignments import (
     AlignmentValidationError,
     DEFAULT_ALIGNMENT_ROOT, PACKAGED_ALIGNMENT_ROOT, resolve_alignment_root,
@@ -121,6 +122,7 @@ class _MeasuredPhrasePanel:
     arabic_bounds: TextBlockBounds
     translation_bounds: tuple[TextBlockBounds, ...]
     layout: MultilingualSubtitleGroupLayout
+    cue: word_sync.Cue | None = None
 
 
 SUBTITLE_MODE_UNVERIFIED_ALIGNMENT_PREVIEW = "UNVERIFIED_ALIGNMENT_PREVIEW"
@@ -387,6 +389,8 @@ class RenderConfig:
     max_footnote_panel_chars: int = DEFAULT_MAX_FOOTNOTE_PANEL_CHARS
     render_footnotes: bool = True
     subtitle_config: SubtitleConfig = field(default_factory=SubtitleConfig)
+    word_sync_catalog: bool = False
+    word_sync_preview: bool = False
     allow_unverified_alignment_preview: bool = False  # Offline human-review tool only.
 
 
@@ -504,6 +508,7 @@ def build_ass_text_probe(
     bottom_margin: int | None = None,
     check_complete: bool = False,
     probe_height: int | None = None,
+    word_bidi: bool = False,
 ) -> str:
     """Shared native libass probe for production measurements and static preview glyphs."""
     anchor_x = video_width // 2
@@ -522,7 +527,7 @@ def build_ass_text_probe(
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Measure,{font_name},{font_size},&H00FFFFFF,&H000000FF,&HFF000000,&HFF000000,{bold_value},0,0,0,100,100,0,0,1,0,0,{alignment},{margin_sides},{margin_sides},{bottom_margin or 0},1",
+        f"Style: Measure,{font_name},{font_size},&H00FFFFFF,&H000000FF,&HFF000000,&HFF000000,{bold_value},0,0,0,100,100,0,0,1,0,0,{alignment},{margin_sides},{margin_sides},{bottom_margin or 0},{-1 if word_bidi else 1}",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -553,11 +558,12 @@ def build_ass_text_probe(
 
 def arabic_line_position_tags(text: str, *, font_size: int, video_width: int,
                               video_height: int, margin_sides: int, fonts_dir: str,
-                              anchor_y: int, anchor_x: int | None = None) -> tuple[str, ...]:
+                              anchor_y: int, anchor_x: int | None = None,
+                              word_bidi: bool = False) -> tuple[str, ...]:
     """Position intact naturally wrapped lines using shared optical geometry."""
     probe = build_ass_text_probe(text, font_name=DEFAULT_ARABIC_FONT_NAME,
         font_size=font_size, video_width=video_width, video_height=video_height,
-        margin_sides=margin_sides, fonts_dir=fonts_dir, normalize_arabic=False)
+        margin_sides=margin_sides, fonts_dir=fonts_dir, normalize_arabic=False, word_bidi=word_bidi)
     geometry = measure_arabic_geometry(probe, font_size, video_width, video_height, fonts_dir)
     probe_y = max(180, min(320, video_height // 6))
     delta = anchor_y - probe_y
@@ -580,6 +586,7 @@ def measure_ass_text_block(
     ffmpeg_bin: str,
     bold: bool = False,
     bottom_margin: int | None = None,
+    word_bidi: bool = False,
 ) -> TextBlockBounds:
     """Measure the exact pixels painted by the final libass/font stack.
 
@@ -600,7 +607,7 @@ def measure_ass_text_block(
         os.path.abspath(fonts_dir),
         os.path.abspath(ffmpeg_bin),
         bold,
-        bottom_margin,
+        bottom_margin, word_bidi,
     )
     cached = _ASS_TEXT_BOUNDS_CACHE.get(cache_key)
     if cached is not None:
@@ -616,7 +623,7 @@ def measure_ass_text_block(
         video_height=video_height, margin_sides=margin_sides, bold=bold, fonts_dir=fonts_dir,
         bottom_margin=bottom_margin,
         check_complete=check_complete,
-        probe_height=probe_height,
+        probe_height=probe_height, word_bidi=word_bidi,
     )
 
     with tempfile.TemporaryDirectory(prefix="quran_ass_measure_") as measure_dir:
@@ -676,7 +683,7 @@ def measure_ass_text_block(
     # position-independent lines, including adjacent rows with tall accents.
     raw_probe = build_ass_text_probe(text, font_name=font_name, font_size=font_size,
         video_width=video_width, video_height=video_height, margin_sides=margin_sides,
-        bold=bold, fonts_dir=fonts_dir, normalize_arabic=False)
+        bold=bold, fonts_dir=fonts_dir, normalize_arabic=False, word_bidi=word_bidi)
     natural_line_count = len(measure_native_ass_lines(raw_probe, video_width, video_height, fonts_dir))
     bounds = TextBlockBounds(
         left_offset=left - anchor_x,
@@ -882,6 +889,85 @@ def _format_footnote_pages(ayah: RenderAyah, config: RenderConfig) -> list[str]:
     return pages
 
 
+def _word_panels(ayah, config, fonts_dir, ffmpeg_bin, vertical_limits):
+    """Measure once per distinct block, reserve fixed tracks for the whole ayah."""
+    if config.word_sync_catalog and (config.word_sync_preview or config.allow_unverified_alignment_preview
+                                     or ayah.subtitle_mode == SUBTITLE_MODE_UNVERIFIED_ALIGNMENT_PREVIEW):
+        raise RenderError("Cannot mix word timing and preview permissions")
+    if config.word_sync_preview and (config.allow_unverified_alignment_preview is not True
+                                     or ayah.subtitle_mode is not None):
+        raise RenderError("Word candidates require an unresolved, offline review request")
+    try:
+        cues = (catalog_sync.cues(ayah) if config.word_sync_catalog
+                else word_sync.timeline(ayah, word_sync.sample(ayah.ayah_number)))
+    except word_sync.SyncError as error:
+        raise RenderError(str(error)) from error
+    cfg = config.subtitle_config
+    measure = partial(measure_ass_text_block, video_width=config.width, video_height=config.height,
+                      margin_sides=SAFE_MARGIN_SIDES, fonts_dir=fonts_dir, ffmpeg_bin=ffmpeg_bin)
+    languages = [item.language for item in ayah.ordered_translations]
+    translations = {text: measure(text, font_name=config.english_font_name,
+                                  font_size=cfg.translation_font_size)
+                    for text in dict.fromkeys(t for c in cues for t in c.texts)}
+    tracks = []
+    for i, lang in enumerate(languages):
+        limit = cfg.line_limit_for_translation(lang, inferred_panel=False)
+        bounds = [translations[c.texts[i]] for c in cues]
+        if limit is not None and any(b.line_count > limit for b in bounds):
+            raise SubtitlePreflightError(
+                verse_key=f"{ayah.surah_number}:{ayah.ayah_number}", language=lang,
+                allowed_lines=limit, required_lines=max(b.line_count for b in bounds),
+                reason="Word panel exceeds the requested translation limit",
+                translation_stack_gap_px=cfg.translation_stack_gap_px, attempted_boundaries=("word",),
+            )
+        tracks.append(_track_bounds(bounds))
+
+    for step in range(cfg.arabic_font_size, MIN_ARABIC_FONT_SIZE - ARABIC_FIT_STEP_PX, -ARABIC_FIT_STEP_PX):
+        size = max(step, MIN_ARABIC_FONT_SIZE)
+        arabic = {page: measure(" ".join(page), font_name=config.arabic_font_name, font_size=size, word_bidi=True)
+                  for page in dict.fromkeys(c.arabic for c in cues)}
+        ar_track = _track_bounds(arabic.values())
+        if ar_track.line_count > min(2, cfg.arabic_max_lines):
+            continue
+        try:
+            layout = calculate_multilingual_subtitle_group_layout(
+                ar_track, tracks, cfg, center_y=SUBTITLE_CENTER_Y, video_width=config.width,
+                video_height=config.height, vertical_limits=vertical_limits)
+        except SubtitleError:
+            continue
+        result = []
+        for i, cue in enumerate(cues):
+            panel = MultilingualPhrasePanel(
+                " ".join(cue.arabic), tuple(TranslationPhrase(k, t) for k, t in zip(languages, cue.texts)),
+                cue.start, cue.end, ayah.surah_number, ayah.ayah_number, i, len(cues), cue.start, cue.end)
+            result.append(_MeasuredPhrasePanel(panel, size, arabic[cue.arabic],
+                          tuple(translations[t] for t in cue.texts), layout, cue))
+        return ayah, result
+    limit = min(2, cfg.arabic_max_lines)
+    if ar_track.line_count > limit:
+        raise SubtitlePreflightError(
+            verse_key=f"{ayah.surah_number}:{ayah.ayah_number}", language="ar",
+            allowed_lines=limit, required_lines=ar_track.line_count,
+            reason="Word panel exceeds the Arabic line limit at minimum size",
+            translation_stack_gap_px=cfg.translation_stack_gap_px, attempted_boundaries=("word",),
+        )
+    raise RenderError("Word panel cannot fit inside the Safe Zone")
+
+
+def _track_bounds(bounds):
+    return TextBlockBounds(min(b.left_offset for b in bounds), min(b.top_offset for b in bounds),
+                           max(b.right_offset for b in bounds), max(b.bottom_offset for b in bounds),
+                           max(b.line_count for b in bounds))
+
+
+def _highlighted_text(cue: word_sync.Cue) -> str:
+    # Insert colour changes only between complete words. Preserve all original marks.
+    tokens = [escape_ass_text(t) for t in cue.arabic]
+    if cue.word is not None:
+        tokens[cue.word] = r"{\1c&H71DFFF&\3c&H71DFFF&}" + tokens[cue.word] + r"{\1c\3c}"
+    return " ".join(tokens)
+
+
 def _select_measured_phrase_plan(
     ayah: RenderAyah,
     config: RenderConfig,
@@ -891,6 +977,8 @@ def _select_measured_phrase_plan(
     vertical_limits: tuple[int, int] | None = None,
 ) -> tuple[RenderAyah, list[_MeasuredPhrasePanel]]:
     """Measure one authorized plan, preserving its text and timing."""
+    if config.word_sync_preview or config.word_sync_catalog:
+        return _word_panels(ayah, config, fonts_dir, ffmpeg_bin, vertical_limits)
     sub_cfg = config.subtitle_config
     ayah = resolve_render_ayah_subtitle_plan(ayah, config)
     if (ayah.subtitle_mode == SUBTITLE_MODE_UNVERIFIED_ALIGNMENT_PREVIEW
@@ -1154,7 +1242,7 @@ def preflight_subtitle_layout(
             attempted_boundaries=(),
         )
 
-    _, preflight = _build_ass_subtitles(request, config, ffmpeg_bin=ffmpeg_bin)
+    _, preflight = _build_ass_subtitles(request, config, ffmpeg_bin=ffmpeg_bin, preflight_only=True)
     return preflight
 
 
@@ -1174,6 +1262,7 @@ def _build_ass_subtitles(
     config: RenderConfig,
     *,
     ffmpeg_bin: str | None,
+    preflight_only: bool = False,
 ) -> tuple[str, SubtitlePreflightResult]:
     if not request.ayahs:
         raise RenderError("Cannot generate ASS subtitles with empty ayahs.")
@@ -1184,8 +1273,22 @@ def _build_ass_subtitles(
     reel_duration = (last_ayah.end_ms - request.clip_start_ms) / 1000.0
     end_ts_str = format_ass_time(reel_duration)
 
+    if config.word_sync_catalog and not preflight_only:
+        try:
+            catalog_sync.verify_recording(request)
+        except (OSError, word_sync.SyncError) as error:
+            raise RenderError("Word timing requires the exact source recording") from error
+    if config.word_sync_preview:
+        try:
+            word_sync.verify_audio(Path(request.surah_audio_path))
+        except (OSError, word_sync.SyncError) as error:
+            raise RenderError("Word preview requires the exact source recording") from error
+
     fade_ms = sub_cfg.transition_duration_ms
     fade_tag = f"\\fad({fade_ms},{fade_ms})"
+
+    if config.word_sync_preview or config.word_sync_catalog:
+        fade_tag = ""  # A fade on each word would pulse the entire translation.
 
     # Outline configuration (minimal / thin / medium / none) — clean, non-cartoon look
     from engine.subtitles import (
@@ -1262,6 +1365,8 @@ def _build_ass_subtitles(
         ar_primary = active_color
         en_primary = "&H00E0E6EC"
 
+    # libass must resolve bidi across colour runs, otherwise they reorder Arabic words.
+    ar_encoding = -1 if config.word_sync_preview or config.word_sync_catalog else 1
     header_ar_primary = "&H00FFFFFF"
     header_en_primary = "&H00E0E6EC"
 
@@ -1365,7 +1470,7 @@ def _build_ass_subtitles(
         f"Style: SurahHeaderEn,{config.english_font_name},{config.english_title_font_size},{header_en_primary},&H000000FF,{header_outline_col},{back_col},0,0,0,0,100,100,0,0,1,0.45,{en_shadow},8,{SAFE_MARGIN_SIDES},{SAFE_MARGIN_SIDES},0,1",
         # Amiri Quran has no bold face; a sub-pixel same-colour edge expansion
         # strengthens the canonical glyph without synthetic-bold distortion.
-        f"Style: QuranPhraseAr,{config.arabic_font_name},{sub_cfg.arabic_font_size},{ar_primary},&H000000FF,{ar_primary},{back_col},0,0,0,0,100,100,0,0,{border_style},{ar_border},{ar_shadow},8,{SAFE_MARGIN_SIDES},{SAFE_MARGIN_SIDES},0,1",
+        f"Style: QuranPhraseAr,{config.arabic_font_name},{sub_cfg.arabic_font_size},{ar_primary},&H000000FF,{ar_primary},{back_col},0,0,0,0,100,100,0,0,{border_style},{ar_border},{ar_shadow},8,{SAFE_MARGIN_SIDES},{SAFE_MARGIN_SIDES},0,{ar_encoding}",
         # Translation — top-center aligned with dynamic \\pos
         f"Style: QuranPhraseTr,{config.english_font_name},{sub_cfg.translation_font_size},{en_primary},&H000000FF,{english_outline_col},{back_col},0,0,0,0,100,100,0,0,{border_style},{en_border},{en_shadow},8,{SAFE_MARGIN_SIDES},{SAFE_MARGIN_SIDES},0,1",
         # Footnote — below translation
@@ -1451,7 +1556,18 @@ def _build_ass_subtitles(
             ffmpeg_bin=resolved_measure_ffmpeg,
             vertical_limits=(subtitle_top, subtitle_bottom),
         )
-        ayah_results.append(dict(resolved_ayah.subtitle_provenance))
+        if config.word_sync_catalog:
+            ayah_results.append({"verse_key": f"{ayah.surah_number}:{ayah.ayah_number}",
+                                 "subtitle_mode": "CATALOG_WORD_SYNC",
+                                 "translation_scope": "phrase" if (ayah.surah_number, ayah.ayah_number) == (2, 177) else "ayah",
+                                 "pilot_bundle_sha256": word_sync.SAMPLE_SHA256,
+                                 "timing_bundle_sha256": catalog_sync.TIMING_HASH,
+                                 "translation_bundle_sha256": catalog_sync.TEXT_HASH})
+        elif config.word_sync_preview:
+            ayah_results.append({"subtitle_mode": "WORD_SYNC_PREVIEW", "publication_approved": False,
+                                 "timing_bundle_sha256": word_sync.SAMPLE_SHA256})
+        else:
+            ayah_results.append(dict(resolved_ayah.subtitle_provenance))
 
         for measured_panel in measured_panels:
             panel = measured_panel.panel
@@ -1474,6 +1590,8 @@ def _build_ass_subtitles(
             ))
             p_start_rel = max(0.0, (panel.visual_start_ms - request.clip_start_ms) / 1000.0)
             p_end_rel = max(p_start_rel + 0.1, (panel.visual_end_ms - request.clip_start_ms) / 1000.0)
+            if measured_panel.cue is not None:
+                p_end_rel = (panel.visual_end_ms - request.clip_start_ms) / 1000.0
             p_start_ts = format_ass_time(p_start_rel)
             p_end_ts = format_ass_time(p_end_rel)
 
@@ -1489,13 +1607,15 @@ def _build_ass_subtitles(
                     f"Dialogue: 1,{p_start_ts},{p_end_ts},BackingCard,,0,0,0,,{{\\pos({bk_left},{bk_top})\\1a&H{backing_alpha}&\\blur6{fade_tag}\\p1}}m 0 0 l {bk_w} 0 l {bk_w} {bk_h} l 0 {bk_h}{{\\p0}}"
                 )
 
-            escaped_ar = escape_ass_text(panel.arabic_text)
+            escaped_ar = (_highlighted_text(measured_panel.cue) if measured_panel.cue is not None
+                          else escape_ass_text(panel.arabic_text))
             ar_font_size = measured_panel.arabic_font_size
             ar_size_tag = f"\\fs{ar_font_size}" if ar_font_size != sub_cfg.arabic_font_size else ""
             ar_positions = arabic_line_position_tags(panel.arabic_text,
                 font_size=ar_font_size, video_width=config.width,
                 video_height=config.height, margin_sides=SAFE_MARGIN_SIDES,
-                fonts_dir=fonts_dir, anchor_y=layout.arabic_anchor_y, anchor_x=layout.anchor_x)
+                fonts_dir=fonts_dir, anchor_y=layout.arabic_anchor_y, anchor_x=layout.anchor_x,
+                word_bidi=config.word_sync_preview or config.word_sync_catalog)
             for ar_pos_tag in ar_positions:
                 ar_fade = fade_tag if sub_cfg.effective_highlight_style == HIGHLIGHT_PHRASE_FADE else ""
                 lines.append(f"Dialogue: 10,{p_start_ts},{p_end_ts},QuranPhraseAr,,0,0,0,,{{{ar_size_tag}{ar_pos_tag}{ar_fade}}}{escaped_ar}")

@@ -1,0 +1,131 @@
+"""Network-free hosted smoke tests with the existing licensed dashboard sample."""
+import json
+from dataclasses import replace
+from pathlib import Path
+import unittest
+
+from engine import catalog_sync
+from engine.renderer import (RenderAyah, RenderConfig, RenderError, RenderRequest,
+                             RenderTranslation, preflight_subtitle_layout, generate_ass_subtitles)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CatalogSyncTests(unittest.TestCase):
+    def setUp(self):
+        item = json.loads((ROOT / "apps/dashboard/scripts/assets/preview-samples.json").read_text())[0]
+        self.assertEqual(item["verse"], "2:52")
+        source = catalog_sync.record("2:52")["source"]
+        tr = tuple(RenderTranslation(lang, item[lang], item["footnotes"][lang], key, version)
+                   for lang, key, version in (("en", "english_rwwad", "1.0.19"),
+                                              ("de", "german_rwwad", "1.0.15")))
+        self.ayah = RenderAyah(2, 52, item["arabic"], item["en"], "", source["start"], source["end"],
+                               translations=tr)
+        self.req = RenderRequest(2, "البقرة", "Al-Baqarah", (self.ayah,), "", (), "")
+        self.cfg = RenderConfig(word_sync_catalog=True, fonts_dir=str(ROOT/"assets/fonts"))
+
+    def test_native_preflight_without_audio_and_final_audio_guard(self):
+        report = preflight_subtitle_layout(self.req, self.cfg)
+        self.assertGreaterEqual(len(report.panels), 8)
+        self.assertTrue(all(1 <= p.arabic_lines <= 2 for p in report.panels))
+        for path in ("", __file__):
+            with self.assertRaisesRegex(RenderError, "recording"):
+                generate_ass_subtitles(replace(self.req, surah_audio_path=path), self.cfg)
+
+    def test_identity_and_missing_records(self):
+        with self.assertRaises(RenderError):
+            preflight_subtitle_layout(replace(self.req, ayahs=(replace(
+                self.ayah, translations=(replace(self.ayah.translations[0], text="changed"),)),)), self.cfg)
+        with self.assertRaises(ValueError):
+            catalog_sync.record("0:0")
+        with self.assertRaises(RenderError):
+            preflight_subtitle_layout(self.req, replace(self.cfg, word_sync_preview=True))
+
+    def test_entire_frozen_inventory_offline(self):
+        from engine.calm_reels_scope import CATALOG_FILE
+        from engine.word_sync import _check_rows
+        keys = {v["key"] for v in json.loads(CATALOG_FILE.read_bytes())["ayahs"]}
+        timings = catalog_sync._load("word_catalog.json", catalog_sync.SOURCE_HASH)
+        texts = catalog_sync._load("word_translation_hashes.json", catalog_sync.TEXT_HASH)
+        self.assertEqual(keys, set(timings))
+        self.assertEqual(keys, set(texts))
+        self.assertEqual(len(keys), 2209)
+        rechecks = catalog_sync._load("word_rechecks.json", catalog_sync.RECHECK_HASH)
+        self.assertEqual(len(rechecks), 18)
+        for key, retry in rechecks.items():
+            _check_rows(retry)
+            self.assertEqual([r[0] for r in retry], [r[0] for r in timings[key]["events"]])
+            self.assertEqual(catalog_sync.record(key)["retry"], retry)
+        for key, row in timings.items():
+            self.assertEqual(row["source"]["verse"], key)
+            _check_rows(row["events"])
+            self.assertEqual(len(texts[key]), 2)
+            self.assertRegex(row["audio_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(sum(len(row["events"]) for row in timings.values()), 29125)
+
+    def test_timing_refusal_keeps_candidate_identity(self):
+        from engine.word_sync import TimingRefusal, catalog_timeline
+        from copy import deepcopy
+        data = deepcopy(catalog_sync.record("2:52"))
+        data["events"][0][3] = 0.1
+        with self.assertRaises(TimingRefusal) as error:
+            catalog_timeline(self.ayah, data)
+        self.assertEqual((error.exception.verse_key, error.exception.issue), ("2:52", "weak"))
+
+    def test_preview_tool_accepts_catalog_without_pilot_permissions(self):
+        from scripts.preview_word_sync import review_ayah
+        self.assertEqual(self.ayah, review_ayah(52, self.ayah.arabic_text, self.ayah.translations, surah=2))
+        with self.assertRaises(ValueError):
+            review_ayah(52, self.ayah.arabic_text, self.ayah.translations, surah=3)
+
+    def test_worker_keeps_verified_catalog_evidence(self):
+        from engine.main import _catalog_evidence
+        report = preflight_subtitle_layout(self.req, self.cfg)
+        evidence = _catalog_evidence(self.req.ayahs, report)
+        self.assertEqual(evidence[0]["subtitle_mode"], "CATALOG_WORD_SYNC")
+        self.assertEqual(evidence[0]["timing_bundle_sha256"], catalog_sync.TIMING_HASH)
+        with self.assertRaises(ValueError):
+            _catalog_evidence(self.req.ayahs, replace(report, ayahs=()))
+
+    def test_line_refusal_has_measured_evidence(self):
+        from engine.renderer import SubtitlePreflightError
+        cfg = replace(self.cfg, subtitle_config=replace(self.cfg.subtitle_config, translation_max_lines=1))
+        with self.assertRaises(SubtitlePreflightError) as caught:
+            preflight_subtitle_layout(self.req, cfg)
+        self.assertEqual(caught.exception.language, "en")
+        self.assertGreater(caught.exception.required_lines, 1)
+
+    def test_recheck_targets_only_matching_weak_records(self):
+        from scripts.recheck_word_timings import weak_records
+        rows = weak_records(2)
+        self.assertIn("125", rows)
+        self.assertNotIn("52", rows)
+        for n, row in rows.items():
+            self.assertEqual(row["source"]["verse"], "2:" + n)
+            self.assertTrue(any(event[3] < .5 for event in row["events"]))
+        with self.assertRaises(ValueError):
+            weak_records(0)
+
+    def test_ubuntu_smoke_paints_moving_highlight_without_secrets(self):
+        import subprocess
+        import tempfile
+        from engine.renderer import _build_ass_subtitles, resolve_ffmpeg_binary
+        from PIL import Image, ImageChops
+        ass, _ = _build_ass_subtitles(self.req, self.cfg, ffmpeg_bin=None, preflight_only=True)
+        positions = []
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "clock.ass").write_text(ass, encoding="utf-8")
+            for cue in [c for c in catalog_sync.cues(self.ayah) if c.word is not None][:2]:
+                ms = (cue.start + cue.end) // 2 - self.ayah.start_ms
+                result = subprocess.run([
+                    resolve_ffmpeg_binary(), "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"color=black:s={self.cfg.width}x{self.cfg.height}:r=100",
+                    "-vf", f"setpts=PTS+{ms}/1000/TB,ass=clock.ass:fontsdir={self.cfg.fonts_dir}",
+                    "-frames:v", "1", "-threads", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+                ], cwd=folder, stdout=subprocess.PIPE, check=True)
+                frame = Image.frombytes("RGB", (self.cfg.width, self.cfg.height), result.stdout)
+                _, green, blue = frame.split()
+                bounds = ImageChops.subtract(green, blue).point(lambda v: 255 if v > 50 else 0).getbbox()
+                self.assertIsNotNone(bounds)
+                positions.append(bounds)
+        self.assertNotEqual(positions[0], positions[1])
