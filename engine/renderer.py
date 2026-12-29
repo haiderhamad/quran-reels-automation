@@ -13,6 +13,7 @@ import json
 import os
 import random
 import shutil
+import hashlib
 import subprocess
 import tempfile
 from dataclasses import dataclass, field, replace
@@ -24,6 +25,7 @@ from engine.layout_config import REEL_WIDTH, REEL_HEIGHT, safe_rectangle, sura_h
 from engine.arabic_layout import ArabicLayoutError, measure_arabic_geometry, measure_native_ass_lines
 
 from engine import catalog_sync, word_sync
+from engine.note_breaks import NOTE_BREAKS
 from engine.alignments import (
     AlignmentValidationError,
     DEFAULT_ALIGNMENT_ROOT, PACKAGED_ALIGNMENT_ROOT, resolve_alignment_root,
@@ -696,43 +698,78 @@ def measure_ass_text_block(
     return bounds
 
 
+def _note_break_cost(words: list[str], index: int) -> int:
+    """Prefer a new reference, sentence or clause to an arbitrary word boundary."""
+    if index == len(words):
+        return 0
+    left, right = words[index - 1], words[index]
+    if left.startswith("[") and left.endswith("]") and left[1:-1].isdigit():
+        return 500
+    if right.startswith("[") and right.endswith("]") and right[1:-1].isdigit():
+        return 0
+    end = left.rstrip('”’"»)]')
+    if end.endswith((".", "!", "?")) and end.lower() not in {
+        "i.e.", "e.g.", "etc.", "z.b.", "b.", "h.", "vgl.", "bzw."
+    }:
+        return 2
+    if end.endswith((";", ":", "—")):
+        return 6
+    if end.endswith(","):
+        return 10
+    if end.lower() in {
+        "not", "no", "never", "without", "do", "does", "did", "is", "are", "to",
+        "the", "a", "an", "of", "and", "or", "but", "nicht", "nie", "kein",
+        "keine", "keinen", "ohne", "und", "oder", "zu", "ist", "sind", "für",
+        "der", "die", "das", "den", "dem", "ein", "eine", "einen",
+    }:
+        return 180
+    if right.lower() in {
+        "which", "who", "where", "when", "while", "because", "but", "and",
+        "although", "that", "if", "wenn", "weil", "aber", "und", "sondern", "dass",
+    }:
+        return 18
+    return 40
+
+
 def paginate_footnote_text(
     text: str,
     max_panel_chars: int = DEFAULT_MAX_FOOTNOTE_PANEL_CHARS,
 ) -> list[str]:
-    """Deterministically split footnote text into sequential panels on word boundaries.
-
-    Guarantees:
-    - Words are split strictly on whitespace boundaries without truncating words.
-    - Reconstructed word sequence matches original words 100% identically.
-    - Returns empty list for empty/whitespace input.
-    """
-    text = text.strip()
-    if not text:
-        return []
-
+    """Choose boundaries across the entire note without editing or dropping tokens."""
     words = text.split()
-    if not words:
-        return []
+    if max_panel_chars == DEFAULT_MAX_FOOTNOTE_PANEL_CHARS and len(text) > max_panel_chars:
+        digest = hashlib.sha256(" ".join(words).encode("utf-8")).hexdigest()
+        if digest in NOTE_BREAKS:
+            edges = [0, *NOTE_BREAKS[digest], len(words)]
+            cards = [" ".join(words[i:j]) for i, j in zip(edges, edges[1:])]
+            if all(0 < len(card) <= max_panel_chars for card in cards) and " ".join(cards) == " ".join(words):
+                return cards
 
-    panels: list[str] = []
-    current_words: list[str] = []
-    current_len = 0
-
-    for word in words:
-        added_len = len(word) if not current_words else len(word) + 1
-        if current_words and (current_len + added_len > max_panel_chars):
-            panels.append(" ".join(current_words))
-            current_words = [word]
-            current_len = len(word)
-        else:
-            current_words.append(word)
-            current_len += added_len
-
-    if current_words:
-        panels.append(" ".join(current_words))
-
-    return panels
+    count = len(words)
+    costs = [0.0] * (count + 1)
+    following = [count] * count
+    # A card has a reading-time cost. Avoid tiny fragments and prefer complete
+    # clauses, including when a greedy cut would orphan the end of a sentence.
+    for start in range(count - 1, -1, -1):
+        best = float("inf")
+        length = 0
+        for stop in range(start + 1, count + 1):
+            length += len(words[stop - 1]) + (stop > start + 1)
+            if length > max_panel_chars and stop > start + 1:
+                break
+            slack = max(0, max_panel_chars - length) / max(1, max_panel_chars)
+            cost = 16 + 14 * slack ** 2 + _note_break_cost(words, stop) + costs[stop]
+            if cost < best:
+                best = cost
+                following[start] = stop
+        costs[start] = best
+    pages = []
+    start = 0
+    while start < count:
+        stop = following[start]
+        pages.append(" ".join(words[start:stop]))
+        start = stop
+    return pages
 
 
 def _resolve_bilingual_ayah(

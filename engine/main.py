@@ -89,7 +89,7 @@ from engine.translation import (
 )
 from engine.verses import (
     VerseCandidate, VerseSelectionError, select_verse_candidate,
-    select_owner_v1_ayah_candidate,
+    long_owner_window, select_owner_v1_ayah_candidate,
 )
 from engine.calm_reels_cycle import FreshCycleError, owner_ordered_keys, require_owner_ayah_source
 from engine.owner_reviewed_passages import REVIEWED_OWNER_PASSAGES, ReviewedPassageApproval
@@ -190,6 +190,12 @@ class RunRequest:
     owner_reviewed_ayah_keys: tuple[str, ...] = ()
     owner_reviewed_registry: tuple[tuple[str, ...], ...] = REVIEWED_OWNER_PASSAGES
     owner_reviewed_approval: ReviewedPassageApproval | None = None
+    allow_long_owner_ayah: bool = False
+
+    @property
+    def long_catalog_ayah_enabled(self) -> bool:
+        return (self.allow_long_owner_ayah is True and self.render_config.word_sync_catalog is True
+                and self.owner_ayah_key is not None and not self.owner_reviewed_ayah_keys)
 
     def __post_init__(self) -> None:
         if self.render_config.allow_unverified_alignment_preview:
@@ -899,6 +905,7 @@ def generate_reel(
                         eligible_timings,
                         request.owner_ayah_key,
                         pending_successor=request.owner_pending_successor,
+                        allow_long_catalog_ayah=request.long_catalog_ayah_enabled and timing_read.read_id == 92,
                         reviewed_ayah_keys=request.owner_reviewed_ayah_keys,
                         reviewed_registry=request.owner_reviewed_registry,
                         duration_config=request.duration_config,
@@ -1062,12 +1069,20 @@ def generate_reel(
                 f"failure_counts={selection_failure_counts}"
             )
         source_lead_ms = 0
+        long_window = None
         if production and request.owner_ayah_key is not None:
             keys = tuple(f'{row.surah}:{row.ayah}' for row in selected_candidate.records)
             expected_ranges = ((request.owner_reviewed_ayah_keys,) if request.owner_reviewed_ayah_keys
                                else ((request.owner_ayah_key,), (request.owner_ayah_key, request.owner_pending_successor)))
             if keys not in expected_ranges:
                 raise GenerationError("OWNER_V1_EXACT_SELECTION_MISMATCH")
+            if selected_candidate.duration_seconds > request.duration_config.maximum_duration:
+                long_window = long_owner_window(request.owner_ayah_key, request.duration_config.maximum_duration)
+                if (not request.long_catalog_ayah_enabled or timing_read.read_id != 92
+                        or len(keys) != 1 or long_window is None
+                        or selected_candidate.records[0].start_time != long_window["clip_start_ms"] / 1000
+                        or selected_candidate.records[0].end_time != long_window["end_ms"] / 1000):
+                    raise GenerationError("OWNER_V1_LONG_WINDOW_MISMATCH")
             # One audited source boundary, not a general minimum-duration waiver.
             # The ayah annotations stay at 300..3240 ms; audio uses the matching
             # 100..3240 ms excerpt only after verifying the downloaded recording.
@@ -2173,6 +2188,7 @@ def generate_reel(
                     render_ayahs[0].arabic_text.encode("utf-8")
                 ).hexdigest(),
                 "ayah_key": request.owner_ayah_key,
+                **({"long_owner_window": long_window} if long_window else {}),
                 **({"source_audio_window": {
                     "recording_sha256": FATIHA_READ_92_MP3_SHA256,
                     "clip_start_ms": 100, "annotated_start_ms": 300, "end_ms": 3240,

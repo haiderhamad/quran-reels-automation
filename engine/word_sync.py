@@ -177,6 +177,40 @@ def _page_starts(count, record):
     return starts
 
 
+def reviewed_repeat(original, proof):
+    """Replace only the reviewed interior span, preserving both outer clock edges."""
+    _check_rows(original)
+    contexts = proof["contexts"]
+    if len(contexts) != 2 or not (2 <= proof["matching"] <= proof["attempts"] < 2 * proof["matching"]):
+        raise SyncError("Insufficient repeat evidence")
+    first, second = contexts.values()
+    _check_rows(first)
+    _check_rows(second)
+    lo, hi = proof["span"]
+    positions = [row[0] for row in original]
+    if lo <= 1 or lo > hi or lo not in positions or hi + 1 not in positions:
+        raise SyncError("Invalid repeat span")
+    left = positions.index(lo) - proof["lead"]
+    right = positions.index(hi + 1)
+    if proof["lead"] not in (0, 1) or not 0 < left < right:
+        raise SyncError("Invalid repeat anchor")
+    expected = positions[:positions.index(lo)] + list(range(lo, hi + 1)) * 2 + positions[right:]
+    stop = len(expected) - (len(original) - right)
+    start_ms, end_ms = original[left][1], original[right-1][2]
+    for rows in (first, second):
+        if ([r[0] for r in rows] != expected or abs(rows[left][1] - start_ms) > 40
+                or abs(rows[stop-1][2] - end_ms) > 40):
+            raise SyncError("Repeat order or edge mismatch")
+    patch = []
+    for a, b in zip(first[left:stop], second[left:stop], strict=True):
+        if max(abs(a[j] - b[j]) for j in (1, 2)) > 160:
+            raise SyncError("Unstable repeated word")
+        patch.append([*a[:3], min(a[3], b[3])])
+    patch[0][1], patch[-1][2] = start_ms, end_ms
+    retry = [[*b[:3], min(a[3], b[3])] for a, b in zip(first, second, strict=True)]
+    return original[:left] + patch + original[right:], retry
+
+
 def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
     """Compile a catalog record after the caller verifies recording bytes and translations."""
     if not isinstance(record, dict) or not isinstance(record.get("source"), dict):
@@ -187,6 +221,9 @@ def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
     digest = record.get("audio_sha256")
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise SyncError("Missing recording digest")
+    if "repetition" in record:
+        events, retry = reviewed_repeat(record["events"], record["repetition"])
+        record = dict(record, events=events, retry=retry, order_conflict=False, adaptive_pages=True)
     if "confirmation" in record:
         proof = record["confirmation"]
         contexts = proof["contexts"]

@@ -16,9 +16,15 @@ The isolated test branch leaves the production workflows unchanged.
 
 ## Coverage and limitations
 
-Of 2,209 shortlist keys, 2,129 passed the timing checks on the frozen text and recording windows. Of 615 previously refused, 535 recovered. A follow-up recovered 9 of 67 window conflicts and 17 of 39 order or boundary cases, included in that total. The remaining 80 stop on the first failure (58 window conflicts, 14 conflicting heard orders, 8 uncertain page boundaries). They must not receive estimated timestamps. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
+Of 2,209 shortlist keys, 2,141 passed timing checks. Twelve of the latest 80 holds recovered (five window checks, two acoustic confirmations and five reviewed repetitions). The remaining 68 have window conflicts (53), disputed order (8) or uncertain page starts (7). Keep them on hold. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
 
 Arabic pages contain at most four spoken words and two visible lines. The renderer can move a visual break earlier to avoid a doubtful start. Translation changes are independently anchored to Arabic word positions. Both languages have phrase maps on 375 keys, one language on 75 and neither on 1,759. This count includes held keys. Each unmapped language retains the complete verse. A short verse may already express one complete thought. Long unmapped translations may still fail layout. These candidate mappings need editorial review before deployment.
+
+## Long recordings and notes
+
+Keep the normal maximum at 70 seconds. An optional worker exception requires both `QURAN_REELS_WORD_SYNC=true` and `QURAN_REELS_LONG_OWNER_AYAH=true`. It only accepts exact Read 92 windows up to 90 seconds for 2:187, 2:259, 4:23, 5:6, 10:24, 22:5, 24:61, 33:50 and 58:22 as single owner selections. Audio stays at its original speed and length. The 101.341-second 24:31 remains outside this rule. This rehearsal does not activate the worker or provision its database. Deployment requires a matching dispatch guard, verified background coverage and separate approval.
+
+Notes use numbered references, sentence endings and clauses to select page breaks. For 39 difficult English notes, reviewed token boundaries are keyed by the normalized text digest at the default 100-character capacity. Other text uses the bilingual rules. A long indivisible token remains intact. Sequential note cards are independent of word highlighting.
 
 ## Make a private MP4
 

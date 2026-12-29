@@ -365,6 +365,24 @@ def _select_exact_owner_reviewed_passage(
     return VerseCandidate(tuple(selected), span, span)
 
 
+LONG_OWNER_KEYS = frozenset({
+    "2:187", "2:259", "4:23", "5:6", "10:24", "22:5", "24:61", "33:50", "58:22",
+})
+
+
+def long_owner_window(key: str, maximum: float) -> dict | None:
+    """Only a complete reviewed Read 92 window can exceed the normal 70 s limit."""
+    if maximum != 70 or key not in LONG_OWNER_KEYS:
+        return None
+    from engine.catalog_sync import record
+    item = record(key)
+    source = item["source"]
+    if source["verse"] != key or not 70000 < source["end"] - source["start"] <= 90000:
+        return None
+    return {"read_id": 92, "clip_start_ms": source["start"], "end_ms": source["end"],
+            "recording_sha256": item["audio_sha256"]}
+
+
 def select_owner_v1_ayah_candidate(
     records: Sequence[AyahTiming],
     ayah_key: str,
@@ -372,6 +390,7 @@ def select_owner_v1_ayah_candidate(
     duration_config: DurationConfig,
     limits: VerseSelectionLimits,
     pending_successor: str | None = None,
+    allow_long_catalog_ayah: bool = False,
     reviewed_ayah_keys: tuple[str, ...] = (),
     reviewed_registry: tuple[tuple[str, ...], ...] | None = None,
 ) -> VerseCandidate:
@@ -409,7 +428,10 @@ def select_owner_v1_ayah_candidate(
         raise VerseSelectionError(str(error)) from error
     duration = float(record.end_time) - float(record.start_time)
     if duration > duration_config.maximum_duration:
-        raise VerseSelectionError("OWNER_V1_EXACT_DURATION_OUT_OF_RANGE")
+        window = long_owner_window(ayah_key, duration_config.maximum_duration) if allow_long_catalog_ayah else None
+        if (window is None or record.start_time != window["clip_start_ms"] / 1000
+                or record.end_time != window["end_ms"] / 1000):
+            raise VerseSelectionError("OWNER_V1_EXACT_DURATION_OUT_OF_RANGE")
     if limits.maximum_ayahs is not None and limits.maximum_ayahs < 1:
         raise VerseSelectionError("OWNER_V1_TEXT_LIMIT_EXCEEDED")
     if pending_successor is not None and pending_successor != f'{record.surah}:{record.ayah + 1}':

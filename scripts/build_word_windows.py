@@ -37,7 +37,12 @@ def corroborated_edge(rows, retry, contexts, index):
     if original[3] >= MIN_CONFIDENCE or retry == "order" or len(contexts) != 2:
         return original
     confidence = min(verified_edge(rows, sample, index)[3] for sample in contexts)
-    return [*original[:3], confidence] if confidence >= MIN_CONFIDENCE else original
+    if confidence < MIN_CONFIDENCE:
+        return original
+    first, second = (sample[index] for sample in contexts)
+    if any(abs(first[i] - second[i]) > 160 for i in (1, 2)):
+        return original
+    return [*original[:3], confidence]
 
 
 def opening_samples(path, digest):
@@ -102,11 +107,11 @@ def corrections(root, audio_dir):
     records = reconstruct(root)
     retries = json.loads(checked(BUNDLE.with_name("word_acoustics.json"), EXTRA_HASH))
     # Offline quran-word-align 0.4.0, pinned int8 model, digest-checked
-    # 16 kHz mono source. Each context includes the preceding and following
-    # verses when present, with margins of 3.2 and 4.8 s. Only corroborative
-    # confidence may be used. The frozen word positions and times stay intact.
+    # 16 kHz mono source. Each pair retains two corroborating decodes.
+    # Contexts include one adjacent verse on each side (3.2 or 4.8 s margin)
+    # or two (4.02 or 5.61 s), where available. Positions and times stay frozen.
     contexts = json.loads(checked(BUNDLE.with_name("word_edge_checks.json"),
-                                  "9aa03fc115fbb4a0dd5b34495654d834777d8d5480c2ab3a6459dc0ee9ca825e"))
+                                  "c181e5127ae67fc530eb478b0358b0ddea050bc96303c220abea57559797090e"))
     if json.loads(BUNDLE.read_bytes()) != records:
         raise ValueError("Unexpected catalog")
     result = {}

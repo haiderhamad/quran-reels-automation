@@ -870,6 +870,7 @@ def run_job(
             run_req = replace(
                 run_req,
                 owner_ayah_key=owner_v1_request.owner_ayah_key,
+                allow_long_owner_ayah=source_env.get("QURAN_REELS_LONG_OWNER_AYAH") == "true",
                 owner_pending_successor=owner_v1_request.owner_pending_successor,
                 owner_reviewed_ayah_keys=owner_v1_request.owner_reviewed_ayah_keys,
                 owner_reviewed_registry=owner_v1_request.owner_reviewed_registry,

@@ -98,3 +98,10 @@ class WordWindowTests(unittest.TestCase):
             item = word_windows.adjust_record(key, rows[key])
             self.assertEqual(item["source"]["start"], expected)
             self.assertEqual(item["events"][0][1], expected)
+
+    def test_supplement_requires_mutual_agreement_on_both_edges(self):
+        from scripts.build_word_windows import corroborated_edge
+        rows = [[1, 200, 820, .39]]
+        for a, b in (([1, 80, 820, .9], [1, 320, 820, .9]),
+                     ([1, 200, 700, .9], [1, 200, 940, .9])):
+            self.assertEqual(corroborated_edge(rows, None, [[a], [b]], 0), rows[0])

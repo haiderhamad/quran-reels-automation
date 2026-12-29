@@ -10,15 +10,16 @@ SOURCE_HASH = "31816391b193aa256c0a44ca142c90a286994f14e90d4d558b95948407601d72"
 RECHECK_HASH = "c725b8abb4620b64be7e1e6120dae3e30d7fa933f0c7f1721de478947671b8b3"
 EXTRA_HASH = "e2cba8144cce33558f610147d33dcf82819929c7ae88c20ae942211499e53ed0"
 MEANING_HASH = "4d30a63c90340c3afcb6b40cd84ede80ca3c71156cba750ceb4425f346e79228"
-CONFIRMATION_HASH = "ab786d5c9b659a2c1918f12b4b17100944f4600d53e5ee5c3e0256fde0f9def3"
+CONFIRMATION_HASH = "c57f7b6401797985d5cf9c02ca6f39dec1ed025e8c7a5a8699227d40025c086a"
+REPETITION_HASH = "682b17508dce4172b78b1927a9d3c716da7eec4f03a4b6d6a03a94f29c948e8f"
 TIMING_HASH = hashlib.sha256("".join((
-    SOURCE_HASH, RECHECK_HASH, EXTRA_HASH, word_windows.WINDOW_HASH, MEANING_HASH, CONFIRMATION_HASH,
+    SOURCE_HASH, RECHECK_HASH, EXTRA_HASH, word_windows.WINDOW_HASH, MEANING_HASH, CONFIRMATION_HASH, REPETITION_HASH,
 )).encode("ascii")).hexdigest()
 TEXT_HASH = "02e55124c356c42344c4d39f477677ac3027308ecc4fb2cfbf2020bdd7da5e92"
 EDITIONS = {"en": (0, "english_rwwad", "1.0.19"), "de": (1, "german_rwwad", "1.0.15")}
 
 
-@lru_cache(maxsize=6)
+@lru_cache(maxsize=7)
 def _load(filename, expected):
     raw = Path(__file__).with_name(filename).read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected:
@@ -37,6 +38,9 @@ def record(key):
     confirmation = _load("word_confirmations.json", CONFIRMATION_HASH).get(key)
     if confirmation:
         item = {**item, "confirmation": confirmation}
+    repetition = _load("word_repetitions.json", REPETITION_HASH).get(key)
+    if repetition:
+        item = {**item, "repetition": repetition}
     adaptive = retry is not None
     phrases = _load("word_phrases.json", MEANING_HASH).get(key, {})
     return {**item, "phrases": phrases, "adaptive_pages": adaptive,
