@@ -16,7 +16,7 @@ The isolated test branch leaves the production workflows unchanged.
 
 ## Coverage and limitations
 
-Of 2,209 shortlist keys, 2,166 passed timing checks. Independent CTC review recovered 27 of the previous 70 holds, including two shared-window repairs. Keep 30 window conflicts, 10 disputed word orders and three uncertain panel boundaries on hold. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
+Of 2,209 shortlist keys, 2,192 passed timing checks. The latest review recovered 26 of 43 holds. Seven window conflicts, nine disputed word orders and one uncertain panel boundary remain on hold. The scheduler must skip these only after recording the refusal. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
 
 Arabic pages contain at most four spoken words and two visible lines. The renderer can move a visual break earlier to avoid a doubtful start. Translation changes are independently anchored to Arabic word positions. Both languages have phrase maps on 375 keys, one language on 75 and neither on 1,759. This count includes held keys. Each unmapped language retains the complete verse. A short verse may already express one complete thought. Long unmapped translations may still fail layout. These candidate mappings need editorial review before deployment.
 

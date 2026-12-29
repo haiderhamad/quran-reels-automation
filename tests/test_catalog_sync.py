@@ -31,7 +31,9 @@ class CatalogSyncTests(unittest.TestCase):
         for key in proof:
             original = raw[key]
             result = catalog_sync.record(key)
-            self.assertEqual(original["source"], result["source"])
+            source = original["source"]
+            pause_ends = {"16:96": 1610020, "25:20": 315820}
+            self.assertEqual(dict(source, end=pause_ends.get(key, source["end"])), result["source"])
             self.assertEqual([x[0] for x in original["events"]], [x[0] for x in result["events"]])
             self.assertEqual([x[1] for x in original["events"][1:]],
                              [x[1] for x in result["events"][1:]])
@@ -243,7 +245,16 @@ class CatalogSyncTests(unittest.TestCase):
                             if original[1] in highlighted:
                                 self.assertGreaterEqual(row[3], ws.MIN_CONFIDENCE, key)
                 outcomes["pass"] += 1
-        self.assertEqual(outcomes, {"pass": 2165, "window": 30, "weak": 10, "boundary": 3})
+        self.assertEqual(outcomes, {"pass": 2191, "window": 7, "weak": 9, "boundary": 1})
+
+    def test_repeated_openings_retain_both_readings(self):
+        for key, width, attempts, matching in (("50:28", 4, 44, 26), ("27:26", 5, 28, 28)):
+            record = catalog_sync.record(key)
+            proof = record["confirmation"]
+            self.assertEqual((proof["attempts"], proof["matching"]), (attempts, matching))
+            for rows in [record["events"], *proof["contexts"].values()]:
+                self.assertEqual([r[0] for r in rows[:2*width]], list(range(1, width+1)) * 2)
+        self.assertTrue(catalog_sync.record("3:18")["order_conflict"])
 
     def test_reviewed_repetition_restores_both_readings_and_preserves_window(self):
         from engine import word_sync as ws

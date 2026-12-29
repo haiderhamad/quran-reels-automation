@@ -58,7 +58,17 @@ class WordWindowTests(unittest.TestCase):
                 if adjusted["source"][edge] != row["source"][edge]:
                     actual = adjusted["source"][edge]
                     expected = row["events"][index][1 if index == 0 else 2]
-                    if index == -1 and actual != expected:
+                    from scripts.build_word_windows import PAUSE_ONSETS
+                    surah, number = map(int, key.split(":"))
+                    following = f"{surah}:{number + (index == -1)}"
+                    if following in PAUSE_ONSETS:
+                        before = f"{surah}:{int(following.split(':')[1]) - 1}"
+                        self.assertEqual(actual, word_windows._windows()[following][2])
+                        self.assertEqual(actual, word_windows._windows()[before][3])
+                        for onset in PAUSE_ONSETS[following]:
+                            self.assertTrue(80 <= onset - actual <= 180, following)
+                        self.assertTrue(0 < expected - actual <= 380, key)
+                    elif index == -1 and actual != expected:
                         from engine.audio import STANDARD_SURAH_AYAH_COUNTS
                         surah, number = map(int, key.split(":"))
                         self.assertEqual(number, STANDARD_SURAH_AYAH_COUNTS[surah])
@@ -132,3 +142,25 @@ class WordWindowTests(unittest.TestCase):
         self.assertEqual(word_windows._windows()["8:52"][3], 927360)
         self.assertEqual(word_windows._windows()["8:54"][2], 951840)
         self.assertEqual(word_windows._windows()["10:108"][3], 2162320)
+
+    def test_paired_pause_requires_quiet_audio_and_matching_decodes(self):
+        from scripts.build_word_windows import pause_boundary
+        sample = [500] * 2560 + [4400] * 2560
+        self.assertEqual(pause_boundary(2000, 2040, (2000, 2020), sample), 1860)
+        for left, onsets, pcm in [(2140, (2000, 2020), sample), (2040, (2000, 2100), sample),
+                                  (2040, (2000, 2020), [4500] * 5120),
+                                  (2040, (2000, 2020), [500] * 5120)]:
+            with self.assertRaises(ValueError):
+                pause_boundary(2000, left, onsets, pcm)
+
+    def test_pause_between_two_similar_verses_preserves_both_starts(self):
+        pair = (AyahTiming(94, 5, 13440, 16632), AyahTiming(94, 6, 16632, 20412))
+        left, right = word_windows.adjust_timings(94, pair)
+        self.assertEqual((left.start_ms, left.end_ms, right.start_ms), (12900, 15980, 15980))
+        self.assertLess(right.start_ms, 16120)
+
+    def test_complete_recording_and_delayed_vowels(self):
+        for key, end in (("17:111", 1801587), ("80:26", 104120), ("87:3", 7580)):
+            original = word_windows._windows()[key]
+            self.assertEqual(original[3], end)
+            self.assertGreater(end, original[1])

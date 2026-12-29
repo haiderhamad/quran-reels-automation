@@ -101,14 +101,80 @@ def reviewed_onset(last, first, onset, samples):
     return floor <= 32768**2 * 10**(-2.7) and min(power[11:]) >= max(32768**2 * 10**(-2.2), floor * 10)
 
 
-def onset_samples(path, digest, edge):
+def onset_samples(path, digest, edge, duration=280):
     with path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
             raise ValueError(f"Wrong recording for {path.name}")
     pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
                                    "-map", "0:a:0", "-ar", "16000", "-ac", "1",
-                                   "-ss", f"{edge-160}ms", "-t", "280ms", "-f", "s16le", "-"])
+                                   "-ss", f"{edge-160}ms", "-t", f"{duration}ms", "-f", "s16le", "-"])
     return struct.unpack(f"<{len(pcm)//2}h", pcm)
+
+
+# Reviewed first words of the following verse. Two independent-model
+# contexts in milliseconds, keyed by the verse that follows the pause.
+PAUSE_ONSETS = {
+    "2:164": (3495220, 3495220),
+    "4:18": (538140, 538140), "4:33": (979360, 979360),
+    "4:106": (2836900, 2836900), "4:107": (2843560, 2843560),
+    "4:108": (2856480, 2856480), "4:113": (2949520, 2949520),
+    "4:130": (3360780, 3360780), "4:131": (3371280, 3371280),
+    "4:152": (3820160, 3820160), "4:153": (3837320, 3837320),
+    "4:162": (4019360, 4019360), "4:163": (4064280, 4064280),
+    "16:97": (1610160, 1610160), "25:21": (315980, 315980),
+    "27:27": (411120, 411120),
+    "45:23": (331780, 331780), "80:27": (104240, 104240),
+    "87:4": (7740, 7740),
+    "64:2": (16120, 16120), "94:5": (13040, 13032),
+    "94:6": (16120, 16132), "94:7": (19772, 19760),
+    "100:2": (2800, 2800), "106:3": (8661, 8661),
+}
+
+
+def pause_boundary(edge, last_end, onsets, samples):
+    """Split only the reviewed quiet lead-in, never the voiced transition."""
+    if (len(samples) != 5120 or len(onsets) != 2 or max(onsets) - min(onsets) > 40
+            or any(abs(t - edge) > 40 for t in onsets) or last_end - edge not in (0, 40, 80, 160, 200, 240)):
+        raise ValueError("Unverified adjacent word times")
+    power = [sum(x*x for x in samples[i:i+320]) / 320 for i in range(0, 5120, 320)]
+    # Six quiet frames span the cut (-200 to -80 ms). Require a sustained
+    # rise near the independently decoded onset before moving either side.
+    rise = max(min(power[i:i+2]) for i in range(8, 15))
+    for offset in (0, 1):
+        floor = max(power[offset:offset+6])
+        if floor <= 32768**2 * 10**(-2.6) and rise >= max(32768**2 * 10**(-2.2), floor * 7.94):
+            return edge - 140 + 20 * offset
+    raise ValueError(f"No verified pause before onset at {edge}")
+
+
+def apply_pauses(surah, rows, adjusted, records, audio_dir, opening):
+    for key, onsets in PAUSE_ONSETS.items():
+        chapter, n = map(int, key.split(":"))
+        if chapter != surah:
+            continue
+        prior = f"{surah}:{n-1}"
+        first, last = rows[str(n)][0], rows[str(n-1)][-1]
+        if first[0] != 1 or last[0] != max(r[0] for r in rows[str(n-1)]) or {key, prior} & FIXED:
+            raise ValueError(f"Unexpected adjacent words at {key}")
+        digest = (records.get(key) or records[prior])["audio_sha256"]
+        pcm = onset_samples(audio_dir / f"{surah:03}.mp3", digest, first[1] - 40, 320)
+        split = pause_boundary(first[1], last[2], onsets, pcm)
+        if split <= last[1]:
+            raise ValueError(f"Missing final word at {prior}")
+        adjusted[n-1][1] = adjusted[n][0] = split
+    if surah == 17:
+        # The final word extends past the provider cut. Use the complete
+        # verified file, including its trailing pause, with no adjacent verse.
+        end = decoded_milliseconds(audio_dir / "017.mp3", records["17:111"]["audio_sha256"])
+        if recording_end(rows["111"][-1][2], end) != end or adjusted[111][1] > end:
+            raise ValueError("Unexpected final word at 17:111")
+        adjusted[111][1] = end
+    if surah in (64, 100):
+        first = rows["1"][0]
+        if (opening["surah_own_voice"] != "1" or int(opening["first_word_ms"]) != first[1]
+                or first[0] != 1 or first[3] < MIN_CONFIDENCE or adjusted[1][0] != first[1] + 20):
+            raise ValueError("Unexpected opening")
+        adjusted[1][0] = first[1]
 
 
 def recording_end(last_word, decoded_ms):
@@ -207,6 +273,7 @@ def corrections(root, audio_dir):
                 for left, right, (stop, begin) in updates:
                     adjusted[left][1] = stop
                     adjusted[right][0] = begin
+        apply_pauses(surah, rows, adjusted, records, audio_dir, openings[surah])
         previous = 0
         for n, (start, end) in adjusted.items():
             if not previous <= start < end:
