@@ -16,7 +16,7 @@ The isolated test branch leaves the production workflows unchanged.
 
 ## Coverage and limitations
 
-Of 2,209 shortlist keys, 2,200 passed timing checks. Eight of the latest 17 holds recovered. Keep 2:278, 3:18, 7:43, 7:49, 7:96, 9:24, 24:31, 27:18 and 33:35 blocked. The scheduler records a refusal before trying one eligible alternate. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
+All 2,209 shortlist keys passed the timing replay. The final nine use [reviewed pause groups](WORD_DATA.md#pause-groups) to retain every heard restart. Duration eligibility remains separate. For example, 24:31 lasts 101.341 seconds and remains excluded in full. The scheduler records a refusal before trying one eligible alternate. A historical 1:1 window of 300–3,240 ms cannot use the 0–3,200 ms catalog record. A clock pass does not certify layout, recitation rights, publication duration or live delivery.
 
 Arabic pages contain at most four spoken words and two visible lines. The renderer can move a visual break earlier to avoid a doubtful start. Translation changes are independently anchored to Arabic word positions. Both languages have phrase maps on 375 keys, one language on 75 and neither on 1,759. This count includes held keys. Each unmapped language retains the complete verse. A short verse may already express one complete thought. Long unmapped translations may still fail layout. These candidate mappings need editorial review before deployment.
 

@@ -13,14 +13,15 @@ MEANING_HASH = "4d30a63c90340c3afcb6b40cd84ede80ca3c71156cba750ceb4425f346e79228
 CONFIRMATION_HASH = "5d5c000624b8a45de49341c2e98bf392c0b181421c9361b348cc7d83050b7fd0"
 REPETITION_HASH = "b6ccbd68c0764093b6e76190aa236ecee77497bdbd1ae4e180cf6f9a64782776"
 CTC_HASH = "92eb9c6648c3f05cd61dbcfd00b1a69168d941aae3e9cdd2452b700f0aabb984"
+SEGMENT_HASH = "77bfd9f361a206b92134f2044f5ecf92d5147031e5cba82fb4fde6bce6d78183"
 TIMING_HASH = hashlib.sha256("".join((
-    SOURCE_HASH, RECHECK_HASH, EXTRA_HASH, word_windows.WINDOW_HASH, MEANING_HASH, CONFIRMATION_HASH, REPETITION_HASH, CTC_HASH,
+    SOURCE_HASH, RECHECK_HASH, EXTRA_HASH, word_windows.WINDOW_HASH, MEANING_HASH, CONFIRMATION_HASH, REPETITION_HASH, CTC_HASH, SEGMENT_HASH,
 )).encode("ascii")).hexdigest()
 TEXT_HASH = "02e55124c356c42344c4d39f477677ac3027308ecc4fb2cfbf2020bdd7da5e92"
 EDITIONS = {"en": (0, "english_rwwad", "1.0.19"), "de": (1, "german_rwwad", "1.0.15")}
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=9)
 def _load(filename, expected):
     raw = Path(__file__).with_name(filename).read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected:
@@ -76,7 +77,12 @@ def record(key):
         if retry == "order" or repetition or confirmation:
             raise word_sync.SyncError("Conflicting CTC evidence")
         item = {**item, "events": _ctc_events(item, proof)}
-    adaptive = retry is not None
+    segments = _load("word_segments.json", SEGMENT_HASH).get(key)
+    if segments is not None:
+        if proof or repetition or confirmation:
+            raise word_sync.SyncError("Conflicting segment evidence")
+        item = {**item, "segments": segments}
+    adaptive = retry is not None and segments is None
     phrases = _load("word_phrases.json", MEANING_HASH).get(key, {})
     return {**item, "phrases": phrases, "adaptive_pages": adaptive,
             **({"order_conflict": True} if retry == "order" else {"retry": retry} if retry else {})}

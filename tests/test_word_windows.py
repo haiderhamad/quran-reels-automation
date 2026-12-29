@@ -151,6 +151,26 @@ class WordWindowTests(unittest.TestCase):
         self.assertEqual(word_windows._windows()["8:54"][2], 951840)
         self.assertEqual(word_windows._windows()["10:108"][3], 2162320)
 
+    def test_short_pauses_protect_tails_and_require_quiet_audio(self):
+        from scripts.build_word_windows import short_transition
+        windows = word_windows._windows()
+        for prior, key, label, split, half in (("3:17", "3:18", 382800, 382725, 25),
+                                                ("33:35", "33:36", 723480, 723370, 50)):
+            self.assertEqual(windows[prior][3], split)
+            self.assertEqual(windows[key][2], split)
+            args = ([1, label, label+500, .8], [5, label-500, label, .8],
+                    label, (label, label), split, half)
+            pcm = [500]*(half*32) + [5000]*(5120-half*32)
+            self.assertEqual(short_transition(*args, pcm), split)
+            for bad in ([500]*5120, [5000]*5120, pcm[:-1]):
+                with self.assertRaises(ValueError):
+                    short_transition(*args, bad)
+
+    def test_repeated_opening_keeps_first_syllable(self):
+        windows = word_windows._windows()
+        self.assertEqual(windows["7:48"][3], 1039600)
+        self.assertEqual(windows["7:49"][2:], [1039600, 1074460])
+
     def test_paired_pause_requires_quiet_audio_and_matching_decodes(self):
         from scripts.build_word_windows import pause_boundary
         sample = [500] * 2560 + [4400] * 2560

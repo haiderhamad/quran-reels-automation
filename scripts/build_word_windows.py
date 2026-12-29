@@ -155,9 +155,12 @@ def pause_boundary(edge, last_end, onsets, samples):
 # the original shared label. Three labels lie inside speech.
 REVIEWED_TRANSITIONS = {
     # original shared label, paired onsets, midpoint of 120 ms pause
+    "3:18": (382800, (382800, 382800), 382725),
+    "33:36": (723480, (723480, 723480), 723370),
     "3:102": (2175600, (2176320, 2176300), 2176160),
     "3:103": (2194600, (2194600, 2194600), 2194500),
     "4:135": (3432080, (3431800, 3431800), 3431660),
+    "7:49": (1039720, (1039700, 1039700), 1039600),
     "9:129": (3095760, (3095760, 3095760), 3095700),
     "33:21": (387600, (388400, 388400), 388260),
 }
@@ -180,6 +183,26 @@ def reviewed_transition(first, last, label, onsets, split, samples):
     return split
 
 
+# Only these shared edges have shorter measured pauses. Keep all other
+# transitions on the full 120 ms test.
+SHORT_PAUSES = {(723480, 723370): 50, (382800, 382725): 25}
+
+
+def short_transition(first, last, label, onsets, split, half, samples):
+    if (len(samples) != 5120 or onsets != (label, label)
+            or first[0] != 1 or last[2] != label or first[1] != label
+            or not last[1] < split < label < first[2]
+            or SHORT_PAUSES.get((label, split)) != half):
+        raise ValueError("Unexpected short transition")
+    # 10 ms quiet frames around the split, then 40 ms of sustained speech.
+    floor = max(sum(x*x for x in samples[i:i+160])/160 for i in range(0, half*32, 160))
+    start = (label - split + half + 60)*16
+    rise = min(sum(x*x for x in samples[i:i+320])/320 for i in (start, start+320))
+    if floor > 32768**2 * 10**(-2.6) or rise < max(32768**2 * 10**(-2.2), floor*7.94):
+        raise ValueError("Missing quiet transition")
+    return split
+
+
 def apply_pauses(surah, rows, adjusted, records, audio_dir, opening):
     for key, (label, onsets, split) in REVIEWED_TRANSITIONS.items():
         chapter, n = map(int, key.split(":"))
@@ -190,6 +213,11 @@ def apply_pauses(surah, rows, adjusted, records, audio_dir, opening):
         if last[0] != max(r[0] for r in rows[str(n-1)]) or {key, prior} & FIXED:
             raise ValueError(f"Unexpected adjacent words at {key}")
         digest = (records.get(key) or records[prior])["audio_sha256"]
+        half = SHORT_PAUSES.get((label, split))
+        if half:
+            pcm = onset_samples(audio_dir / f"{surah:03}.mp3", digest, split + 160 - half, 320)
+            adjusted[n-1][1] = adjusted[n][0] = short_transition(first, last, label, onsets, split, half, pcm)
+            continue
         pcm = onset_samples(audio_dir / f"{surah:03}.mp3", digest, split + 100, 320)
         adjusted[n-1][1] = adjusted[n][0] = reviewed_transition(first, last, label, onsets, split, pcm)
     for key, onsets in PAUSE_ONSETS.items():

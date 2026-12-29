@@ -233,12 +233,14 @@ class CatalogSyncTests(unittest.TestCase):
             try:
                 cues = ws.catalog_timeline(ayah, fixture)
             except ws.TimingRefusal as exc:
-                if key == "27:18":
-                    self.assertEqual(exc.issue, "boundary")
+                self.assertNotIn("segments", item, key)
                 self.assertNotIn("confirmation", item, key)
                 outcomes[exc.issue] += 1
             else:
-                self.assertNotEqual(key, "27:18")
+                if "segments" in item:
+                    events = ws.segment_events(item["segments"], source)
+                    self.assertEqual([c.start for c in cues if c.word is not None],
+                                     [row[1] for row in events], key)
                 self.assertTrue(all(a.end == b.start for a, b in zip(cues, cues[1:])), key)
                 self.assertEqual(cues[-1].end, ayah.end_ms, key)
                 if "confirmation" in item:
@@ -248,7 +250,7 @@ class CatalogSyncTests(unittest.TestCase):
                             if original[1] in highlighted:
                                 self.assertGreaterEqual(row[3], ws.MIN_CONFIDENCE, key)
                 outcomes["pass"] += 1
-        self.assertEqual(outcomes, {"pass": 2199, "window": 3, "weak": 4, "boundary": 2})
+        self.assertEqual(outcomes, {"pass": 2208})
 
     def test_closing_recheck_keeps_audio_and_all_prior_events(self):
         from engine import word_sync as ws
@@ -263,7 +265,47 @@ class CatalogSyncTests(unittest.TestCase):
             with self.assertRaises(ws.SyncError):
                 ws.reviewed_closing(record, dict(proof, closing=[proof["closing"][0], bad]))
 
-    def test_incomplete_ant_repetition_stays_on_hold(self):
+    def test_segmented_readings_preserve_every_restart(self):
+        from engine.word_sync import segment_events
+        expected = {
+            "2:278": [(4, 5), (6, 10)], "3:18": [(9, 10), (13, 16)],
+            "7:43": [(17, 19), (29, 32), (33, 33)], "7:49": [(1, 7), (8, 9)],
+            "7:96": [(1, 8), (7, 11), (13, 14)],
+            "9:24": [(6, 6), (9, 9), (14, 14), (16, 19), (24, 24)],
+            "24:31": [(26, 28), (34, 35), (48, 49)],
+            "27:18": [(1, 8), (7, 8)],
+            "33:35": [(6, 7), (10, 11), (14, 15), (18, 19), (21, 23)],
+        }
+        for key, restarts in expected.items():
+            item = catalog_sync.record(key)
+            source = item["source"]
+            rows = segment_events(item["segments"], source)
+            order = [row[0] for row in rows]
+            self.assertEqual([(b, a) for a, b in zip(order, order[1:]) if b <= a], restarts, key)
+            self.assertEqual(order[-1], max(row[0] for row in item["events"]))
+            self.assertEqual(rows[-1][2], source["end"])
+            if key == "27:18":
+                self.assertEqual(order.count(7), 3)
+                self.assertEqual(order.count(8), 3)
+
+    def test_segmented_readings_require_complete_stable_contexts(self):
+        from copy import deepcopy
+        from engine.word_sync import segment_events, SyncError
+        item = catalog_sync.record("27:18")
+        for change in (
+            lambda s: s[1][3].pop(),
+            lambda s: s[0][3][0].pop(),
+            lambda s: s[0][3][0].__setitem__(0, item["source"]["start"] - 1),
+            lambda s: s[0][3][1].__setitem__(1, s[0][3][1][0] + 41),
+            lambda s: s[1].__setitem__(0, 10),
+            lambda s: s.pop(),
+        ):
+            segments = deepcopy(item["segments"])
+            change(segments)
+            with self.assertRaises(SyncError):
+                segment_events(segments, item["source"])
+
+    def test_incomplete_ant_alignment_is_not_used_for_confirmation(self):
         record = catalog_sync.record("27:18")
         self.assertNotIn("confirmation", record)
         self.assertLess(record["events"][0][3], catalog_sync.word_sync.MIN_CONFIDENCE)

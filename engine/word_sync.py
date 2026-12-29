@@ -98,6 +98,39 @@ def translated_spans(text, spans, count):
     return result
 
 
+def segment_events(segments, source):
+    """Compile reviewed pause groups. The three observations are onsets, not scores."""
+    if not isinstance(segments, list) or not segments:
+        raise SyncError("Missing pause groups")
+    events = []
+    previous_stop = source["start"]
+    covered = 0
+    for group in segments:
+        if not isinstance(group, list) or len(group) != 4:
+            raise SyncError("Invalid pause group")
+        first, last, stop, observations = group
+        if (any(type(x) is not int for x in (first, last, stop))
+                or not 1 <= first <= covered + 1 or last < max(first, covered)
+                or not isinstance(observations, list) or len(observations) != last-first+1
+                or not previous_stop < stop <= source["end"]):
+            raise SyncError("Incomplete pause group")
+        onsets = []
+        prior = previous_stop - 10
+        for times in observations:
+            if (not isinstance(times, list) or len(times) != 3
+                    or any(type(t) is not int or t < prior+10 or t > stop-10 for t in times)
+                    or max(times)-min(times) > 40):
+                raise SyncError("Unstable segment onset")
+            onsets.append(sorted(times)[1])
+            prior = max(times)
+        for pos, (left, right) in enumerate(zip(onsets, onsets[1:]+[stop]), first):
+            events.append((pos, left, right, None))
+        previous_stop, covered = stop, last
+    if previous_stop != source["end"]:
+        raise SyncError("Incomplete segment window")
+    return events
+
+
 def timeline(ayah: RenderAyah, data: dict) -> list[Cue]:
     """Compile logical word positions in *heard* order. Never infer a translation by ratio."""
     expected = data["source"]
@@ -112,7 +145,8 @@ def timeline(ayah: RenderAyah, data: dict) -> list[Cue]:
     boundaries = set(starts).union(*translations)
     pages = {pos: (start, tuple(words[start-1:stop-1]))
              for start, stop in zip(starts, starts[1:] + [count+1]) for pos in range(start, stop)}
-    events = data["events"]
+    segmented = "segments" in data
+    events = segment_events(data["segments"], expected) if segmented else data["events"]
     retry = data.get("retry")
     if retry is not None and [r[0] for r in retry] != [r[0] for r in events]:
         raise SyncError("Recheck changed word order")
@@ -120,13 +154,13 @@ def timeline(ayah: RenderAyah, data: dict) -> list[Cue]:
     previous = ayah.start_ms
     furthest = 0
     for i, (pos, left, right, score) in enumerate(events):
-        if not (1 <= pos <= min(count, furthest+1) and 0 <= score <= 1
+        if not (1 <= pos <= min(count, furthest+1) and (segmented or 0 <= score <= 1)
                 and previous <= left < ayah.end_ms and left + 10 <= right
                 and right <= ayah.end_ms + 500):
             raise TimingRefusal(expected["verse"], "window", "Missing, overlapping or out-of-window word")
         furthest = max(furthest, pos)
         previous = right
-        if score < MIN_CONFIDENCE:
+        if not segmented and score < MIN_CONFIDENCE:
             if retry is None:
                 raise TimingRefusal(expected["verse"], "weak", "Missing acoustic recheck")
             _, new_left, new_right, confidence = retry[i]
@@ -303,6 +337,13 @@ def catalog_timeline(ayah: RenderAyah, record: dict) -> list[Cue]:
         # Do not highlight where either recheck would mute a word.
         return [a if b.word is not None else replace(a, word=None)
                 for a, b in zip(*verified, strict=True)]
+    if "segments" in record:
+        count = len(spoken_units(ayah.arabic_text))
+        phrases = record["phrases"]
+        translations = {t.language: phrases.get(t.language, [[1, len(t.text.split())]])
+                        for t in ayah.ordered_translations}
+        return timeline(ayah, {"source": identity, "segments": record["segments"],
+                               "ar": _page_starts(count, {}), **translations})
     if record.get("order_conflict"):
         raise TimingRefusal(identity["verse"], "weak", "Acoustic recheck changed word order")
     _check_rows(record.get("events"))
