@@ -22,11 +22,18 @@ def editorial_issue(keys):
 
 def insufficient_coverage(request, seconds):
     """Only refuse a duration when a usable pool exists for shorter reels."""
-    from engine.background_pool import is_runtime_eligible, verified_montage
+    from engine.background_pool import (
+        compute_render_config_fingerprint, select_verified_pool_records, verified_montage,
+    )
 
     if request.background_clip_strategy != "auto_prefer_single":
         return False
-    records = [r for r in request.verified_background_records if is_runtime_eligible(r)]
+    if not request.verified_background_records:
+        return False
+    records = select_verified_pool_records(
+        request.verified_background_records, (), required_duration_seconds=0, seed=0,
+        render_config_fingerprint=compute_render_config_fingerprint(request.render_config),
+    )
     longest = max((r.duration_seconds for r in records), default=0)
     if longest < 5 or longest >= seconds / 2:
         return False

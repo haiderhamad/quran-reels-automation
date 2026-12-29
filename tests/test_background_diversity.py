@@ -18,8 +18,13 @@ class BackgroundDiversityTests(unittest.TestCase):
         from engine.owner_eligibility import insufficient_coverage
         request = Mock(background_clip_strategy="auto_prefer_single", max_background_clips=3,
                        verified_background_records=())
-        request.render_config.crossfade_seconds = 0.75
-        request.render_config.max_backgrounds = 3
+        from engine.main import RenderConfig
+        request.render_config = RenderConfig()
+        self.assertFalse(insufficient_coverage(request, 70))
+        from engine.background_pool import compute_render_config_fingerprint
+        risk = {"fixture_config_fingerprint": compute_render_config_fingerprint(request.render_config),
+                "failed_evaluation_rate": 0.914}
+        request.verified_background_records = (replace(verified(duration=20), render_robustness=risk),)
         self.assertFalse(insufficient_coverage(request, 70))
         request.verified_background_records = (verified(duration=20),)
         self.assertTrue(insufficient_coverage(request, 70))
