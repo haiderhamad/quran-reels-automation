@@ -115,6 +115,7 @@ class SafetyScanResult:
     face_inference_seconds: float = 0.0
     animal_inference_seconds: float = 0.0
     other_processing_seconds: float = 0.0
+    visual_dhash_v1: tuple[str, ...] = ()
 
 
 def generate_mp_anchors() -> Any:
@@ -643,6 +644,8 @@ def scan_video(
     person and face detection, plus animal detection when explicitly required.
     """
     resolved_config = config or SafetyConfig()
+    from engine.visual_coherence import frame_dhash
+    visual_hashes: list[str] = []
     scan_started_at = time.perf_counter()
     decode_seconds = 0.0
     profile_timings: dict[str, float] = {
@@ -689,6 +692,7 @@ def scan_video(
             face_inference_seconds=face_seconds,
             animal_inference_seconds=animal_seconds,
             other_processing_seconds=other_seconds,
+            visual_dhash_v1=tuple(visual_hashes) if safe else (),
         )
 
     def _fail_closed(
@@ -771,6 +775,7 @@ def scan_video(
         scanned_count = 0
         decoded_frame_index = -1
 
+        visual_samples = {schedule[0], schedule[len(schedule) // 2], schedule[-1]}
         for frame_idx in schedule:
             if abort_check is not None and abort_check():
                 return _fail_closed(
@@ -814,6 +819,8 @@ def scan_video(
             timestamp = frame_idx / video_fps
 
             try:
+                if frame_idx in visual_samples:
+                    visual_hashes.append(frame_dhash(frame))
                 p_dets, f_dets = scan_frame(
                     frame=frame,
                     frame_index=frame_idx,

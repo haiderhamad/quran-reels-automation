@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
+from engine.owner_eligibility import COVERAGE, EDITORIAL, editorial_issue, insufficient_coverage
 from engine.audio import (
     DEFAULT_AUDIO_SERVER,
     DEFAULT_RECITER_NAME,
@@ -1128,6 +1129,23 @@ def generate_reel(
 
         first_ayah = selected_candidate.first_ayah
         last_ayah = selected_candidate.last_ayah
+
+        if production and request.owner_ayah_key is not None:
+            evidence = editorial_issue(keys)
+            reason = EDITORIAL
+            if evidence is None and insufficient_coverage(
+                request, selected_candidate.duration_seconds + source_lead_ms / 1000
+            ):
+                evidence = {"verse_key": keys[0], "issue": "coverage"}
+                reason = COVERAGE
+            if evidence:
+                return RunResult(
+                    success=False, slot=request.slot, surah_number=selected_surah,
+                    first_ayah=first_ayah, last_ayah=last_ayah, failure_reason=reason,
+                    stages_completed=(*stages, STAGE_FAILED),
+                    provenance={"owner_layout": evidence, "owner_hold_reason": reason,
+                                "owner_duration_ms": round(selected_candidate.duration_seconds * 1000)},
+                )
 
         # 5. Build the exact immutable render text/timing request and validate
         # every subtitle panel with the final libass geometry before any media

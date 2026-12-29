@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from engine.owner_eligibility import COVERAGE, EDITORIAL, editorial_issue
 from engine.calm_reels_cycle import OwnerNextAyahDecision, owner_ordered_keys, preview_next_owner_ayah_from_store
 from engine.calm_reels_scope import CalmReelsScopeError, restrict_to_owner_shortlist
 from engine.config import DurationConfig, VerseSelectionLimits
@@ -347,15 +348,19 @@ def _build_owner_v1_generation_request(
     )
 
 
+MAX_OWNER_SLOT_ATTEMPTS = 32
+
+
 def _hold_candidate_failure(
     result: RunResult, current: RunRequest, run_id: str, attempt: int,
     store: Any, request: JobRequest, config: StoredConfig,
+    previously_held: set[str] | None = None,
 ) -> RunRequest | None:
     """Hold only an isolated, measured refusal before media acquisition or dispatch."""
     reason = result.provenance.get("owner_hold_reason")
     if result.success or result.output_path or reason not in (
         "OWNER_V1_EXACT_DURATION_OUT_OF_RANGE", "OWNER_V1_EXACT_DURATION_BELOW_MINIMUM",
-        "OWNER_V1_MEASURED_LAYOUT_OVERFLOW", "OWNER_V1_WORD_TIMING_REFUSED",
+        EDITORIAL, COVERAGE, "OWNER_V1_MEASURED_LAYOUT_OVERFLOW", "OWNER_V1_WORD_TIMING_REFUSED",
     ):
         return None
     duration = result.provenance.get("owner_duration_ms")
@@ -364,16 +369,16 @@ def _hold_candidate_failure(
     keys = current.owner_reviewed_ayah_keys or (current.owner_ayah_key,)
     in_range = config.min_duration_seconds * 1000 <= duration <= config.max_duration_seconds * 1000
     layout = None
-    if reason in ("OWNER_V1_MEASURED_LAYOUT_OVERFLOW", "OWNER_V1_WORD_TIMING_REFUSED"):
+    if reason in (EDITORIAL, COVERAGE, "OWNER_V1_MEASURED_LAYOUT_OVERFLOW", "OWNER_V1_WORD_TIMING_REFUSED"):
         layout = result.provenance.get("owner_layout")
-        if (not in_range and current.long_catalog_ayah_enabled and result.first_ayah == result.last_ayah):
+        if (reason != EDITORIAL and not in_range and current.long_catalog_ayah_enabled and result.first_ayah == result.last_ayah):
             from engine.verses import long_owner_window
             window = long_owner_window(current.owner_ayah_key, config.max_duration_seconds)
             if (window is not None and duration == window["end_ms"] - window["clip_start_ms"]
                     and isinstance(layout, Mapping)):
                 layout = {**layout, "long_owner_window": window}
                 in_range = True
-        if (not in_range or not isinstance(layout, Mapping)
+        if ((not in_range and reason != EDITORIAL) or not isinstance(layout, Mapping)
                 or type(result.first_ayah) is not int or type(result.last_ayah) is not int
                 or result.last_ayah - result.first_ayah not in (0, 1, len(keys) - 1)):
             return None
@@ -383,6 +388,12 @@ def _hold_candidate_failure(
             return None
         keys = rendered
         if layout.get("verse_key") not in keys:
+            return None
+        if reason == EDITORIAL and layout != editorial_issue(keys):
+            return None
+        if reason == COVERAGE and {k: v for k, v in layout.items() if k != "long_owner_window"} != {
+            "verse_key": keys[0], "issue": "coverage",
+        }:
             return None
         if reason == "OWNER_V1_WORD_TIMING_REFUSED":
             from engine.catalog_sync import TIMING_HASH
@@ -396,13 +407,15 @@ def _hold_candidate_failure(
         reason=reason, duration_ms=duration,
         review_sha256=approval.sha256 if approval else None, layout=layout,
     )
-    if attempt != 1:
+    seen = previously_held if previously_held is not None else set()
+    seen.update(keys)
+    if attempt >= MAX_OWNER_SLOT_ATTEMPTS:
         return None
     decision = preview_next_owner_ayah_from_store(store)
     if decision.state == "HELD_FOR_REVIEW":
         return None
-    if (decision.cycle_number != current.owner_cycle_number or decision.next_ayah_key in keys
-            or decision.pending_successor in keys or set(keys).intersection(decision.reviewed_ayah_keys)):
+    if (decision.cycle_number != current.owner_cycle_number or decision.next_ayah_key in seen
+            or decision.pending_successor in seen or seen.intersection(decision.reviewed_ayah_keys)):
         raise JobError("OWNER_V1_FALLBACK_SELECTION_CHANGED")
     alternate = _build_owner_v1_generation_request(request, config, decision)
     return replace(current, owner_ayah_key=alternate.owner_ayah_key,
@@ -1049,7 +1062,8 @@ def run_job(
                     except Exception as tel_err:
                         LOGGER.warning("[TELEMETRY] render_safety_failure_record_failed error=%s", tel_err)
 
-                for attempt in (1, 2):
+                previously_held = set()
+                for attempt in range(1, MAX_OWNER_SLOT_ATTEMPTS + 1):
                     gen_res = gen_fn(
                         run_req,
                         mark_pool_stale_fn=mark_pool_stale,
@@ -1059,7 +1073,7 @@ def run_job(
                         break
                     try:
                         alternate = _hold_candidate_failure(
-                            gen_res, run_req, run_id, attempt, state_store, request, stored_config,
+                            gen_res, run_req, run_id, attempt, state_store, request, stored_config, previously_held,
                         )
                     except Exception as error:
                         raise JobError("OWNER_V1_HOLD_OR_SELECTION_UNCONFIRMED") from error

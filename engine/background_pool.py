@@ -13,7 +13,7 @@ import os
 import random
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Mapping, Optional, Protocol, Sequence
+from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
 from engine.backgrounds import (
     BackgroundSearchConfig,
@@ -1516,6 +1516,14 @@ def make_provider(name: str, *, api_key: Optional[str] = None) -> BackgroundProv
     raise BackgroundPoolError(f"Unsupported background provider '{provider}'.")
 
 
+def _visual_signature(record: VerifiedBackgroundRecord) -> tuple[str, ...]:
+    values = (record.operational_state or {}).get("visual_dhash_v1")
+    if isinstance(values, (tuple, list)) and len(values) == 3 and all(
+            isinstance(value, str) and re.fullmatch(r"[a-f0-9]{16}", value) for value in values):
+        return tuple(values)
+    return ()
+
+
 def verified_montage(
     records: Sequence[VerifiedBackgroundRecord], *, target_seconds: float,
     crossfade_seconds: float, max_clips: int,
@@ -1551,9 +1559,10 @@ def select_verified_pool_records(
     excluded_asset_ids: Sequence[int] = (),
     render_config_fingerprint: Optional[str] = None,
     allow_high_risk: bool = False,
+    logger: Optional[Callable[[str], None]] = None,
     seed: Optional[int] = None,
 ) -> tuple[VerifiedBackgroundRecord, ...]:
-    """Attempt never-used provider assets first, then least-recently-used assets."""
+    """Rotate by asset and exact video content, retaining duplicates as fallbacks."""
     recent = {
         (_validate_provider(provider), _validate_identity(asset_id, "provider_asset_id"))
         for provider, asset_id in recent_provider_identities
@@ -1567,22 +1576,22 @@ def select_verified_pool_records(
     }
     excluded.update(("pexels", str(value)) for value in excluded_asset_ids)
 
-    candidates = [
-        record
-        for record in records
-        if is_runtime_eligible(record)
-        and record.is_current_policy
-        and record.duration_seconds >= required_duration_seconds
-        and record.width >= 1080
-        and record.height >= 1920
-    ]
+    def note(record: VerifiedBackgroundRecord, reason: str) -> None:
+        if logger is not None:
+            logger(f"[BACKGROUND] asset={record.provider}:{record.provider_asset_id} reason={reason}")
 
-    if not allow_high_risk:
-        candidates = [
-            record
-            for record in candidates
-            if get_render_risk_tier(record, render_config_fingerprint) != RISK_TIER_HIGH_RISK
-        ]
+    candidates = []
+    for record in records:
+        if not is_runtime_eligible(record) or not record.is_current_policy:
+            note(record, "SAFETY_OR_POLICY")
+        elif record.duration_seconds < required_duration_seconds:
+            note(record, "SOURCE_DURATION")
+        elif record.width < 1080 or record.height < 1920:
+            note(record, "RESOLUTION")
+        elif not allow_high_risk and get_render_risk_tier(record, render_config_fingerprint) == RISK_TIER_HIGH_RISK:
+            note(record, "HIGH_RISK")
+        else:
+            candidates.append(record)
 
     # One current record per provider-qualified variant/policy. If source bytes
     # were reverified, the newest evidence supersedes the older hash rather than
@@ -1604,15 +1613,52 @@ def select_verified_pool_records(
     # hashes, and policy versions. Recent production history is also evidence of
     # use even when its original pool usage event is unavailable.
     last_used_by_asset: dict[tuple[str, str], float] = {}
+    last_used_by_hash: dict[str, float] = {}
     for event in usage_events:
         identity = (event.provider, event.provider_asset_id)
         used_at = datetime.datetime.fromisoformat(event.used_at.replace("Z", "+00:00")).timestamp()
         last_used_by_asset[identity] = max(last_used_by_asset.get(identity, float("-inf")), used_at)
 
+        if isinstance(event, BackgroundUsageEvent):
+            parts = event.verified_record_id.rsplit(":", 2)
+            if len(parts) == 3 and VALID_SHA256_RE.fullmatch(parts[1]):
+                digest = parts[1]
+                last_used_by_hash[digest] = max(last_used_by_hash.get(digest, float("-inf")), used_at)
+
+    # Legacy history supplies only the provider identity.
+    for record in records:
+        identity = (record.provider, record.provider_asset_id)
+        if identity in recent and identity not in last_used_by_asset:
+            last_used_by_hash[record.content_sha256] = float("inf")
+
+    # Keep one recency slot per Reel, including all clips of a montage.
+    from engine.visual_coherence import visually_similar
+    recent_runs: set[str] = set()
+    recent_hashes: set[str] = set()
+    for event in sorted(usage_events, key=lambda e: datetime.datetime.fromisoformat(
+            e.used_at.replace("Z", "+00:00")).timestamp(), reverse=True):
+        if not isinstance(event, BackgroundUsageEvent):
+            continue
+        if len(recent_runs) == 30 and event.run_id not in recent_runs:
+            continue
+        recent_runs.add(event.run_id)
+        parts = event.verified_record_id.rsplit(":", 2)
+        if len(parts) == 3 and VALID_SHA256_RE.fullmatch(parts[1]):
+            recent_hashes.add(parts[1])
+    recent_visuals = [_visual_signature(r) for r in records if r.content_sha256 in recent_hashes]
+    diversity = {}
+    for record in eligible:
+        if record.content_sha256 in recent_hashes:
+            note(record, "RECENT_BYTES")
+            diversity[record.record_id] = 2
+        elif any(visually_similar(_visual_signature(record), old) for old in recent_visuals):
+            note(record, "RECENT_VISUAL")
+            diversity[record.record_id] = 1
+
     rng = random.Random(seed)
     tie_breakers = {record.record_id: rng.random() for record in eligible}
 
-    def rank(record: VerifiedBackgroundRecord) -> tuple[int, float, int, float, str]:
+    def rank(record: VerifiedBackgroundRecord) -> tuple[float, float, int, int, float, str]:
         tier = get_render_risk_tier(record, render_config_fingerprint)
         tier_rank = RISK_TIER_RANK_MAP.get(tier, RISK_TIER_RANK_MAP[RISK_TIER_UNKNOWN_RISK])
         identity = (record.provider, record.provider_asset_id)
@@ -1620,7 +1666,9 @@ def select_verified_pool_records(
         # Undated recent history is conservatively placed after dated usage.
         # Risk orders unused records and breaks equal-recency reuse ties only.
         last_used = last_used_by_asset.get(identity, float("inf") if used else float("-inf"))
-        return (int(used), last_used, tier_rank, tie_breakers[record.record_id], record.record_id)
+        content_used = last_used_by_hash.get(record.content_sha256, float("-inf"))
+        return (max(last_used, content_used), last_used, tier_rank, diversity.get(record.record_id, 0),
+                tie_breakers[record.record_id], record.record_id)
 
     available = [
         record

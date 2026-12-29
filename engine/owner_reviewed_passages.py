@@ -154,3 +154,37 @@ def require_rendered_review_approval(owner: Mapping, keys: tuple[str, ...]) -> R
     if approval.ayah_keys != keys or owner.get("review_approval_sha256") != approval.sha256:
         raise ValueError("OWNER_V1_REVIEW_APPROVAL_MISMATCH")
     return approval
+
+
+def contextual_passage_candidates() -> tuple[tuple[str, ...], ...]:
+    """Return offline proposals only. Never merge them into the owner registry."""
+    from pathlib import Path
+    from engine.calm_reels_cycle import owner_ordered_keys
+    from engine.catalog_sync import record
+
+    path = Path(__file__).resolve().parents[1] / "data/editorial/contextual_passages.json"
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    catalog = owner_ordered_keys()
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Missing contextual passages")
+    groups = []
+    previous_end = -1
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {"first", "last", "duration_ms", "theme"}
+                or not isinstance(row["theme"], str) or not row["theme"].strip()
+                or type(row["duration_ms"]) is not int):
+            raise ValueError("Invalid contextual passage")
+        start, end = catalog.index(row["first"]), catalog.index(row["last"])
+        if start <= previous_end:
+            raise ValueError("Overlapping or unsorted contextual passages")
+        keys = catalog[start:end + 1]
+        require_contiguous_owner_passage(keys)
+        windows = [record(key)["source"] for key in keys]
+        duration = windows[-1]["end"] - windows[0]["start"]
+        if (not 10_000 <= duration <= 70_000 or duration != row["duration_ms"]
+                or any(w["verse"] != key or w["start"] >= w["end"] for key, w in zip(keys, windows))
+                or any(a["end"] > b["start"] for a, b in zip(windows, windows[1:]))):
+            raise ValueError("Invalid contextual timing")
+        groups.append(keys)
+        previous_end = end
+    return tuple(groups)

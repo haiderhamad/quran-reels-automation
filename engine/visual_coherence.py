@@ -301,3 +301,19 @@ def plan_background_clips(
                     return (available_assets[i], available_assets[j], available_assets[k])
 
     return None
+
+
+def frame_dhash(frame: Any) -> str:
+    """64-bit horizontal difference hash for a decoded BGR source frame."""
+    import cv2
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    pixels = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
+    bits = (pixels[:, 1:] > pixels[:, :-1]).flatten()
+    return f"{sum(int(bit) << i for i, bit in enumerate(bits)):016x}"
+
+
+def visually_similar(first: Sequence[str], second: Sequence[str]) -> bool:
+    """A ranking hint only. Require agreement on two of three sample frames."""
+    if len(first) != 3 or len(second) != 3:
+        return False
+    return sum((int(a, 16) ^ int(b, 16)).bit_count() <= 5 for a, b in zip(first, second)) >= 2

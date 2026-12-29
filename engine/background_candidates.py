@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from inspect import Parameter, signature
 from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.error import URLError
@@ -193,6 +193,7 @@ def discover_candidates(
     max_candidates: int = DISCOVERY_MAX_CANDIDATES_PER_RUN,
     target_pending: Optional[int] = None,
     verified_target: int = DISCOVERY_VERIFIED_TARGET,
+    preferred_seconds: int = 0,
     query_offset: Optional[int] = None,
     page_offset: Optional[int] = None,
     max_api_requests: int = DISCOVERY_MAX_API_REQUESTS_PER_RUN,
@@ -326,6 +327,10 @@ def discover_candidates(
                     for p_name in requested_provider_names:
                         try:
                             discovery = futures[p_name].result()
+                            if preferred_seconds:
+                                discovery = replace(discovery, candidates=tuple(sorted(
+                                    discovery.candidates, key=lambda item: item.duration_seconds < preferred_seconds,
+                                )))
                             provider_pages[p_name] = discovery
                             logger(
                                 f"[BACKGROUND_DISCOVERY] provider={p_name} query={query!r} "
@@ -339,91 +344,86 @@ def discover_candidates(
                                 f"page={page_number} error={type(search_err).__name__}"
                             )
 
-                    # Interleave candidates from providers for this query to avoid
-                    # provider starvation. Eligible metadata is examined before
-                    # audit-only rejections at the same index so cheap failures do
-                    # not consume the useful-candidate or metadata budget first.
+                    # Interleave providers within each duration tier. Rank across
+                    # providers before consuming the shared enqueue budget.
                     max_items = max(
                         (max(len(p.candidates), len(p.metadata_ineligible)) for p in provider_pages.values()),
                         default=0,
                     )
-                    for idx in range(max_items):
+                    slots = [
+                        (idx, page)
+                        for idx in range(max_items)
+                        for page in provider_pages.values()
+                        if idx < len(page.candidates) or idx < len(page.metadata_ineligible)
+                    ]
+                    if preferred_seconds:
+                        slots.sort(key=lambda slot: (
+                            slot[0] >= len(slot[1].candidates)
+                            or slot[1].candidates[slot[0]].duration_seconds < preferred_seconds
+                        ))
+                    for idx, p_disc in slots:
                         if (
                             eligible_pending >= max_candidates
                             or metadata_records_examined >= max_metadata_items
                         ):
                             break
-                        for p_name in requested_provider_names:
-                            if (
-                                eligible_pending >= max_candidates
-                                or metadata_records_examined >= max_metadata_items
+                        if idx < len(p_disc.candidates):
+                            item = p_disc.candidates[idx]
+                            metadata_records_examined += 1
+                            reason = candidate_cost_rejection_reason(
+                                item,
+                                DEFAULT_POOL_MINIMUM_DURATION_SECONDS,
+                                DEFAULT_BUILDER_MAX_FILE_SIZE_BYTES,
+                                maximum_source_duration_seconds=DEFAULT_POOL_MAXIMUM_DURATION_SECONDS,
+                            )
+                            if reason is None and not can_produce_native_vertical_crop(
+                                item.file_width,
+                                item.file_height,
                             ):
-                                break
-                            p_disc = provider_pages.get(p_name)
-                            if not p_disc:
+                                reason = "insufficient_native_crop_resolution"
+                            status = "METADATA_INELIGIBLE" if reason else "PENDING"
+                            metadata = candidate_metadata(item)
+                            if reason:
+                                metadata["reason"] = reason
+                            res = store.enqueue_background_candidate(
+                                item.provider,
+                                item.provider_asset_id,
+                                item.provider_variant_id,
+                                item.query,
+                                metadata,
+                                status,
+                            )
+                            if res and res.get("discovery_count", 1) > 1:
+                                duplicate_count += 1
+                            elif reason:
+                                metadata_ineligible += 1
+                            else:
+                                eligible_pending += 1
+                                shape = _candidate_shape(item)
+                                shape_counts[f"{shape}_candidates"] += 1
+                        if (
+                            eligible_pending >= max_candidates
+                            or metadata_records_examined >= max_metadata_items
+                        ):
+                            break
+                        if idx < len(p_disc.metadata_ineligible):
+                            item = p_disc.metadata_ineligible[idx]
+                            metadata_records_examined += 1
+                            if getattr(item, "reason", "") == "ORIENTATION_LANDSCAPE_EXCLUDED":
+                                landscape_excluded += 1
                                 continue
-
-                            if idx < len(p_disc.candidates):
-                                item = p_disc.candidates[idx]
-                                metadata_records_examined += 1
-                                reason = candidate_cost_rejection_reason(
-                                    item,
-                                    DEFAULT_POOL_MINIMUM_DURATION_SECONDS,
-                                    DEFAULT_BUILDER_MAX_FILE_SIZE_BYTES,
-                                    maximum_source_duration_seconds=DEFAULT_POOL_MAXIMUM_DURATION_SECONDS,
-                                )
-                                if reason is None and not can_produce_native_vertical_crop(
-                                    item.file_width,
-                                    item.file_height,
-                                ):
-                                    reason = "insufficient_native_crop_resolution"
-
-                                status = "METADATA_INELIGIBLE" if reason else "PENDING"
-                                metadata = candidate_metadata(item)
-                                if reason:
-                                    metadata["reason"] = reason
-                                res = store.enqueue_background_candidate(
-                                    item.provider,
-                                    item.provider_asset_id,
-                                    item.provider_variant_id,
-                                    item.query,
-                                    metadata,
-                                    status,
-                                )
-                                if res and res.get("discovery_count", 1) > 1:
-                                    duplicate_count += 1
-                                elif reason:
-                                    metadata_ineligible += 1
-                                else:
-                                    eligible_pending += 1
-                                    shape = _candidate_shape(item)
-                                    shape_counts[f"{shape}_candidates"] += 1
-
-                            if (
-                                eligible_pending >= max_candidates
-                                or metadata_records_examined >= max_metadata_items
-                            ):
-                                break
-
-                            if idx < len(p_disc.metadata_ineligible):
-                                item = p_disc.metadata_ineligible[idx]
-                                metadata_records_examined += 1
-                                if getattr(item, "reason", "") == "ORIENTATION_LANDSCAPE_EXCLUDED":
-                                    landscape_excluded += 1
-                                    continue
-                                res = store.enqueue_background_candidate(
-                                    item.provider,
-                                    item.provider_asset_id,
-                                    item.provider_variant_id,
-                                    item.query,
-                                    {"reason": item.reason},
-                                    "METADATA_INELIGIBLE",
-                                )
-                                if res and res.get("discovery_count", 1) > 1:
-                                    duplicate_count += 1
-                                else:
-                                    metadata_ineligible += 1
-
+                            res = store.enqueue_background_candidate(
+                                item.provider,
+                                item.provider_asset_id,
+                                item.provider_variant_id,
+                                item.query,
+                                {"reason": item.reason},
+                                "METADATA_INELIGIBLE",
+                            )
+                            if res and res.get("discovery_count", 1) > 1:
+                                duplicate_count += 1
+                            else:
+                                metadata_ineligible += 1
                     logger(
                         f"[BACKGROUND_DISCOVERY] query={query!r} providers={list(provider_pages.keys())} "
                         f"eligible_pending={eligible_pending} metadata_ineligible={metadata_ineligible} "
@@ -469,6 +469,7 @@ def qualify_one_claimed_candidate(
     pool_repository: Any,
     worker_id: str,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    minimum_seconds: Optional[int] = None,
     work_dir: Optional[str] = None,
     download_fn: Callable[..., Any] = download_background,
     scan_fn: Callable[..., Any] = scan_video,
@@ -480,7 +481,9 @@ def qualify_one_claimed_candidate(
     Terminal queue state is conditioned on the lease token, so an expired
     worker cannot overwrite a later worker's result.
     """
-    claim = store.claim_background_candidate(worker_id, lease_seconds)
+    claim = (store.claim_background_candidate(worker_id, lease_seconds)
+             if minimum_seconds is None else
+             store.claim_background_candidate(worker_id, lease_seconds, minimum_seconds=minimum_seconds))
     if not claim:
         return None
     candidate_id = str(claim["candidate_id"])
@@ -546,7 +549,15 @@ def qualify_one_claimed_candidate(
         if not prohibited_subject_found and deadline_reached():
             raise TimeoutError("CANDIDATE_PROCESSING_TIMEOUT")
         if not prohibited_subject_found and result.safe and result.animal_policy_status == "CLEAR":
-            pool_repository.save_verified(build_verified_record(candidate, content_sha256=downloaded.content_sha256, downloaded_file_size=downloaded.file_size_bytes, scanned_frames=result.frames_scanned, animal_detector=ANIMAL_DETECTOR_ID, animal_classes=ANIMAL_DETECTION_CLASSES, animal_threshold=DEFAULT_ANIMAL_CONFIDENCE_THRESHOLD, animal_verdict="CLEAR"))
+            verified = build_verified_record(
+                candidate, content_sha256=downloaded.content_sha256,
+                downloaded_file_size=downloaded.file_size_bytes, scanned_frames=result.frames_scanned,
+                animal_detector=ANIMAL_DETECTOR_ID, animal_classes=ANIMAL_DETECTION_CLASSES,
+                animal_threshold=DEFAULT_ANIMAL_CONFIDENCE_THRESHOLD, animal_verdict="CLEAR",
+            )
+            if getattr(result, "visual_dhash_v1", ()):
+                verified = replace(verified, operational_state={"visual_dhash_v1": result.visual_dhash_v1})
+            pool_repository.save_verified(verified)
             terminal = "VERIFIED"
             error_code = None
             logger(f"[QUALIFICATION] candidate_id={candidate_id} FINAL_STATUS=VERIFIED added_to_verified_pool=TRUE")

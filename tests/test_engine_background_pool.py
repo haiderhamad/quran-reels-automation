@@ -105,7 +105,8 @@ class TestFreshAssetSelection(unittest.TestCase):
         from engine.storage import historical_background_usage
 
         pexels = verified(5)
-        pixabay = replace(pexels, provider="pixabay", provider_variant_id="large")
+        # These are distinct videos whose provider-specific numeric IDs happen to match.
+        pixabay = replace(pexels, provider="pixabay", provider_variant_id="large", content_sha256="b" * 64)
         fresh = verified(9)
         history = historical_background_usage({
             "completed_at": "2026-08-16T10:00:00Z",

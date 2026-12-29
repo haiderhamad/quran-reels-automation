@@ -121,10 +121,44 @@ class FallbackTests(TestCase):
         self.store.start_run_record.assert_called_once()
         self.send.assert_called_once()
 
-    def test_two_failures_hold_both_and_stop(self):
-        self.assertEqual(self.run_slot([self.failure] * 3).status, "FAILED")
+    def test_32_holds_bound_the_slot(self):
+        self.assertEqual(self.run_slot([self.failure] * 33).status, "FAILED")
+        self.assertEqual(self.requests, list(owner_ordered_keys()[:32]))
+        self.assertEqual(self.held, set(self.requests))
+        self.send.assert_not_called()
+
+    def test_18_holds_one_slot_one_send(self):
+        key = owner_ordered_keys()[18]
+        surah, ayah = map(int, key.split(":"))
+        success = RunResult(True, "morning", surah_number=surah, first_ayah=ayah, last_ayah=ayah,
+                            duration_seconds=12, output_path="/tmp/fixture.mp4", provenance={"owner_v1": {
+                                "ayah_key": key, "cycle_number": 1, "editorial_selection_only": True}})
+        self.assertEqual(self.run_slot([self.failure] * 18 + [success]).status, "SUCCESS")
+        self.assertEqual([c.kwargs["attempt"] for c in self.store.hold_owner_candidate.call_args_list],
+                         list(range(1, 19)))
+        self.store.start_run_record.assert_called_once()
+        self.send.assert_called_once()
+
+    def test_stale_cycle_cannot_revisit_an_earlier_hold(self):
+        def stale(**data):
+            self.held = set(data["keys"])
+        self.store.hold_owner_candidate.side_effect = stale
+        self.run_slot([self.failure] * 4)
         self.assertEqual(self.requests, ["1:1", "1:3"])
-        self.assertEqual(self.held, {"1:1", "1:3"})
+        self.send.assert_not_called()
+
+    def test_editorial_and_coverage_evidence(self):
+        from engine.owner_eligibility import editorial_issue
+        for key in ("5:104", "57:18", "40:56", "25:70", "7:30", "22:15"):
+            self.assertEqual(editorial_issue(("1:3", key)),
+                             {"verse_key": key, "issue": "context" if key == "22:15" else "source"})
+        self.assertIsNone(editorial_issue(("1:3",)))
+        reason = "OWNER_V1_BACKGROUND_COVERAGE"
+        refusal = RunResult(False, "morning", surah_number=1, first_ayah=1, last_ayah=1,
+                            failure_reason=reason, provenance={"owner_hold_reason": reason,
+                            "owner_duration_ms": 24000, "owner_layout": {"verse_key": "1:1", "issue": "coverage"}})
+        self.run_slot([refusal, replace(self.failure, provenance={})])
+        self.assertEqual(self.requests, ["1:1", "1:3"])
         self.send.assert_not_called()
 
     def test_no_retry_for_missing_evidence_or_failed_hold(self):

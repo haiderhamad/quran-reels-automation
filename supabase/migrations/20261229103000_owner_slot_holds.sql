@@ -2,7 +2,7 @@
 -- verified-receipt count never change when a candidate is held or released.
 create table public.calm_reels_v1_slot_attempts (
   run_id text not null references public.run_records(run_id),
-  attempt integer not null check (attempt in (1,2)),
+  attempt integer not null check (attempt between 1 and 32),
   cycle_number integer not null check (cycle_number > 0),
   ayah_keys text[] not null check (cardinality(ayah_keys) > 0),
   duration_ms integer not null check (duration_ms > 0),
@@ -97,6 +97,8 @@ declare
   long_window_ok boolean := false;
   approval text;
   expected_attempt integer;
+  editorial_issues constant jsonb :=
+    '{"5:104":"source","57:18":"source","40:56":"source","25:70":"source","7:30":"source","22:15":"context"}'::jsonb;
   review public.calm_reels_v1_reviewed_passages%rowtype;
 begin
   if current_setting('transaction_isolation') <> 'read committed' then
@@ -143,7 +145,7 @@ begin
       where f.cycle_number=p_cycle and f.ayah_key=m.ayah_key and f.platform='facebook')
     order by m.ordinal limit 1;
   select 1+count(*) into expected_attempt from public.calm_reels_v1_slot_attempts where run_id=p_run_id;
-  if first_key is null or first_key is distinct from p_keys[1] or expected_attempt>2
+  if first_key is null or first_key is distinct from p_keys[1] or expected_attempt>32
       or (not p_dispatch and new.attempt is distinct from expected_attempt)
       or new.released_at is not null or new.release_reason is not null
       or p_keys is distinct from array(select split_part(first_key,':',1)||':'||
@@ -209,6 +211,9 @@ begin
   end if;
 
   if p_dispatch then
+    if editorial_issues ?| p_keys then
+      raise exception 'Editorial review required' using errcode='22023';
+    end if;
     if new.layout is not null or r.status<>'SUCCESS' or r.final_safety_passed is distinct from true or nullif(r.media_key,'') is null
         or r.value->>'media_key' is distinct from r.media_key
         or owner->>'catalog_id' is distinct from 'calm-reels-editorial-shortlist-v1'
@@ -223,6 +228,15 @@ begin
   elsif r.run_kind<>'scheduled' or r.status<>'STARTED' or r.media_key is not null
       or p_reason is null then
     raise exception 'Only measured pre-media failures may be held' using errcode='22023';
+  elsif p_reason='OWNER_V1_EDITORIAL_REVIEW' then
+    if not exists (select from unnest(p_keys) k where editorial_issues ? k
+      and new.layout=jsonb_build_object('verse_key',k,'issue',editorial_issues->>k))
+    then raise exception 'Missing editorial review evidence' using errcode='22023'; end if;
+  elsif p_reason='OWNER_V1_BACKGROUND_COVERAGE' then
+    if (p_duration_ms not between minimum_ms and maximum_ms and not long_window_ok)
+        or new.layout is distinct from (jsonb_build_object('verse_key',first_key,'issue','coverage')
+          || case when long_window_ok then jsonb_build_object('long_owner_window',new.layout->'long_owner_window') else '{}'::jsonb end)
+    then raise exception 'Invalid background coverage evidence' using errcode='22023'; end if;
   elsif p_reason='OWNER_V1_WORD_TIMING_REFUSED' then
     if p_duration_ms not between minimum_ms and maximum_ms and not long_window_ok
         or (new.layout->>'verse_key'=any(p_keys)) is not true

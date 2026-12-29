@@ -11,6 +11,7 @@ declare
   approval text;
   layout_keys text[] := array['1:3','1:4'];
   expected text;
+  next_key text;
   confirmation_time timestamptz;
 begin
   if current_user <> 'service_role' or inet_server_addr() is not null or current_setting('listen_addresses') <> ''
@@ -66,12 +67,38 @@ begin
     if exists(select from public.calm_reels_v1_available_members where ayah_key=any(layout_keys)) then
       raise exception 'Layout hold split a pair';
     end if;
+    for n in 3..32 loop
+      select ayah_key into strict next_key from public.calm_reels_v1_available_members order by ordinal limit 1;
+      result := public.calm_reels_v1_hold_candidate(rid,1,n,array[next_key],'OWNER_V1_EXACT_DURATION_BELOW_MINIMUM',9000,null);
+      if result->>'state' is distinct from 'HELD' then raise exception 'Missing hold %',n; end if;
+    end loop;
+    select ayah_key into strict next_key from public.calm_reels_v1_available_members order by ordinal limit 1;
     begin
-      perform public.calm_reels_v1_hold_candidate(rid,1,3,array['1:5'],'OWNER_V1_EXACT_DURATION_BELOW_MINIMUM',9000,null);
-      raise exception 'Third attempt accepted';
+      perform public.calm_reels_v1_hold_candidate(rid,1,33,array[next_key],'OWNER_V1_EXACT_DURATION_BELOW_MINIMUM',9000,null);
+      raise exception 'Attempt 33 accepted';
     exception when sqlstate '22023' then null;
     end;
-    raise sqlstate 'ZX001'; -- roll back only the second attempt
+    raise sqlstate 'ZX001'; -- Restore only the first hold.
+  exception when sqlstate 'ZX001' then null;
+  end;
+
+  begin
+    begin
+      perform public.calm_reels_v1_hold_candidate(rid,1,2,layout_keys,'OWNER_V1_EDITORIAL_REVIEW',12880,
+        approval,'{"verse_key":"5:104","issue":"source"}');
+      raise exception 'Unrelated editorial issue accepted';
+    exception when sqlstate '22023' then null;
+    end;
+    begin
+      perform public.calm_reels_v1_hold_candidate(rid,1,2,layout_keys,'OWNER_V1_BACKGROUND_COVERAGE',12880,
+        approval,'{"verse_key":"1:3","issue":"provider"}');
+      raise exception 'Provider failure accepted';
+    exception when sqlstate '22023' then null;
+    end;
+    result := public.calm_reels_v1_hold_candidate(rid,1,2,layout_keys,'OWNER_V1_BACKGROUND_COVERAGE',12880,
+      approval,'{"verse_key":"1:3","issue":"coverage"}');
+    if result->>'state' is distinct from 'HELD' then raise exception 'Missing background hold'; end if;
+    raise sqlstate 'ZX001';
   exception when sqlstate 'ZX001' then null;
   end;
 
