@@ -207,6 +207,35 @@ class CatalogSyncTests(unittest.TestCase):
         self.assertEqual(catalog_sync.record("2:255")["phrases"]["de"][1], [8, 18])
         self.assertEqual(catalog_sync.record("2:255")["phrases"]["en"][1], [8, 19])
 
+    def test_twenty_second_readings_have_bilingual_maps_except_one_intact_clause(self):
+        records = catalog_sync._load("word_catalog.json", catalog_sync.SOURCE_HASH)
+        checked = 0
+        for key in records:
+            item = catalog_sync.record(key)
+            source = item["source"]
+            if source["end"] - source["start"] < 20000:
+                continue
+            if key == "19:93":
+                # Keep the negation with its exception in both languages.
+                self.assertEqual(item["phrases"], {})
+                continue
+            checked += 1
+            maps = catalog_sync.word_sync.sample(177) if key == "2:177" else item["phrases"]
+            for language in ("en", "de"):
+                self.assertGreater(len(maps.get(language, [])), 1, (key, language))
+        self.assertEqual(checked, 562)
+
+    def test_repeated_speech_replays_translation_without_repeating_the_text_source(self):
+        from engine.word_sync import segment_events, translated_spans
+        item = catalog_sync.record("27:18")
+        rows = segment_events(item["segments"], item["source"])
+        for language, size, intro in (("en", 27, "9 10 11"), ("de", 31, "7 8 9")):
+            text = " ".join(str(i) for i in range(1, size+1))
+            chunks = translated_spans(text, item["phrases"][language], 19)
+            self.assertEqual(" ".join(chunks.values()), text)
+            self.assertEqual([chunks[p] for p, *_ in rows if p == 7], [intro]*3)
+        self.assertEqual(catalog_sync.record("9:18")["phrases"]["de"][-1], [18, 35])
+
     def test_catalog_clock_replay_with_synthetic_tokens(self):
         # Exercise page changes on hosted runners without distributing the editions.
         from collections import Counter
