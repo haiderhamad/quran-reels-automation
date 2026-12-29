@@ -239,6 +239,7 @@ class CatalogSyncTests(unittest.TestCase):
     def test_catalog_clock_replay_with_synthetic_tokens(self):
         # Exercise page changes on hosted runners without distributing the editions.
         from collections import Counter
+        from itertools import groupby
         from engine import word_sync as ws
         records = catalog_sync._load("word_catalog.json", catalog_sync.SOURCE_HASH)
         self.assertEqual(len(records), 2209)
@@ -253,7 +254,7 @@ class CatalogSyncTests(unittest.TestCase):
             s, n = map(int, key.split(":"))
             words = max(row[0] for row in item["events"])
             translations = tuple(
-                replace(t, text=" ".join(["x"] * item["phrases"].get(t.language, [[1, 1]])[-1][1]))
+                replace(t, text=" ".join(map(str, range(item["phrases"].get(t.language, [[1, 1]])[-1][1]))))
                 for t in self.ayah.translations
             )
             ayah = RenderAyah(s, n, " ".join(["ب"] * words), translations[0].text, "",
@@ -266,6 +267,14 @@ class CatalogSyncTests(unittest.TestCase):
                 self.assertNotIn("confirmation", item, key)
                 outcomes[exc.issue] += 1
             else:
+                # A reciter restarting mid-phrase must not flash a previous
+                # translation for one second. Count continuous text across cues.
+                for index, translation in enumerate(ayah.ordered_translations):
+                    if translation.language not in item["phrases"]:
+                        continue
+                    for _, group in groupby(cues, key=lambda cue: cue.texts[index]):
+                        run = list(group)
+                        self.assertGreaterEqual(run[-1].end - run[0].start, 1500, (key, translation.language))
                 if "segments" in item:
                     events = ws.segment_events(item["segments"], source)
                     self.assertEqual([c.start for c in cues if c.word is not None],
